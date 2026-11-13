@@ -1,3 +1,4 @@
+import { BookDetailSkeleton } from '../components/ContentSkeletons'
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { ArrowLeft, BookCheck, BookOpen, BookPlus, ChevronDown, Download, Heart, Search, Send } from 'lucide-react'
@@ -184,11 +185,7 @@ export function BookDetail({ bookId }: { bookId: string }) {
 
   if (!book) {
     return (
-      <div className="animate-pulse space-y-6">
-        <div className="h-72 rounded-panel bg-surface" />
-        <div className="h-4 w-2/3 rounded bg-surface" />
-        <div className="h-4 w-1/3 rounded bg-surface" />
-      </div>
+      <BookDetailSkeleton />
     )
   }
 

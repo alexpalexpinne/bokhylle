@@ -1,3 +1,4 @@
+import { ReaderChoicesSkeleton } from './ContentSkeletons'
 import { useEffect, useId, useState } from 'react'
 import { ApiError } from '../api/client'
 import { scheduleAcquisitionDelivery } from '../api/acquisitions'
@@ -267,7 +268,7 @@ export function SendToReaderDialog({
       </p>}
 
       {result === 'scheduled' || result === 'sent' ? null : loading ? (
-        <p className="text-sm text-ink-muted">Loading your readers…</p>
+        <ReaderChoicesSkeleton />
       ) : (
         <div className="space-y-2">
           {targets.map((target) => (

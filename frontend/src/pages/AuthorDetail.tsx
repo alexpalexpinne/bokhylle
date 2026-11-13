@@ -1,3 +1,4 @@
+import { AuthorDetailSkeleton } from '../components/ContentSkeletons'
 import { useEffect, useState } from 'react'
 import { ArrowLeft } from 'lucide-react'
 import { Link, useLocation, useParams } from 'react-router-dom'
@@ -150,7 +151,7 @@ export function AuthorDetail({ authorId }: { authorId: string }) {
   }
 
   if (!author) {
-    return <p role="status" className="text-sm text-ink-muted">Loading author…</p>
+    return <AuthorDetailSkeleton />
   }
 
   // The reader's preferred languages are the browsing lens here, exactly like

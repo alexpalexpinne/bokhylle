@@ -1,11 +1,10 @@
 import { Navigate, Outlet, useLocation } from 'react-router-dom'
 import { useAuth } from './useAuth'
+import { LoadingState } from '../components/ui/LoadingState'
 
 function Loading() {
   return (
-    <div className="flex min-h-screen items-center justify-center text-sm text-ink-muted">
-      Loading…
-    </div>
+    <LoadingState label="Loading your profile…" className="flex min-h-dvh items-center justify-center" />
   )
 }
 

@@ -1,3 +1,4 @@
+import { LoadingState } from '../components/ui/LoadingState'
 import { useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useSearchParams } from 'react-router-dom'
 import { ArrowRight, SlidersHorizontal, X } from 'lucide-react'
@@ -59,17 +60,6 @@ const sortOptions: { value: BookSort; label: string }[] = [
   { value: 'title', label: 'Title' },
   { value: 'author', label: 'Author' },
 ]
-
-function DelayedLoadingStatus({ message }: { message: string }) {
-  const [visible, setVisible] = useState(false)
-
-  useEffect(() => {
-    const timer = window.setTimeout(() => setVisible(true), 200)
-    return () => window.clearTimeout(timer)
-  }, [])
-
-  return visible ? <p role="status" className="mb-5 text-sm text-ink-muted">{message}</p> : null
-}
 
 export function Library() {
   const { user } = useAuth()
@@ -981,9 +971,10 @@ function LibraryView() {
         ) : (
           <>
             {booksLoading && (
-              <DelayedLoadingStatus
+              <LoadingState
                 key={booksKey}
-                message={trimmedQuery ? 'Searching your library…' : 'Loading your library…'}
+                label={trimmedQuery ? 'Searching your library…' : 'Loading your library…'}
+                className="mb-5"
               />
             )}
             {(!booksError || displayedBooks.length > 0) && (!booksLoading || displayedBooks.length > 0) && (

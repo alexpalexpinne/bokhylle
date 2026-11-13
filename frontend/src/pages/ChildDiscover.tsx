@@ -1,3 +1,4 @@
+import { BookDetailSkeleton } from '../components/ContentSkeletons'
 import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { Search } from 'lucide-react'
@@ -161,7 +162,7 @@ export function ChildDiscover() {
           </>
         }>
           {detailError && <p role="alert" className="text-sm text-danger">{detailError}</p>}
-          {!detail && !detailError && <p role="status" className="text-sm text-ink-muted">Loading book…</p>}
+          {!detail && !detailError && <BookDetailSkeleton compact />}
           {requested[selectedKey] && <p role="status" className="mb-5 border-l-2 border-accent pl-3 text-sm text-ink-soft">Waiting for an adult to approve. <Link to="/requests" className="text-accent hover:text-accent-strong">See your requests</Link>.</p>}
           {askError && <p role="alert" className="mb-5 border-l-2 border-danger pl-3 text-sm text-danger">{askError}</p>}
           {detail && (

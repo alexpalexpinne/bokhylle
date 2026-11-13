@@ -46,6 +46,15 @@ the task over a new abstraction.
 
 ## Forms and feedback
 
+- Keep the application navigation visible while page modules load. Use the
+  shared `LoadingState` for new content placeholders: reserve space immediately,
+  reveal the visual and status announcement after 200 ms, and hide placeholder
+  shapes from assistive technology. Match book, author, and series placeholders
+  to their content, and respect reduced motion. Keep useful results visible
+  during refreshes. Unknown or empty Library shelves use a loading message
+  instead of invented books. Buttons and active acquisition steps may retain
+  their inline spinners; show measured progress when it is available.
+
 - Use visible labels and nearby hints. State whether a change takes effect
   immediately, after a restart, or only when an environment override is
   removed. Never imply that an overridden value is active.

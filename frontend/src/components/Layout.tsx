@@ -1,5 +1,5 @@
 import { NavLink, Outlet, type NavigationType } from 'react-router-dom'
-import { useRef } from 'react'
+import { Suspense, useRef } from 'react'
 import { BookOpen, Compass, Download, Home as HomeIcon, Inbox } from 'lucide-react'
 import { AccountMenu } from './AccountMenu'
 import { BrandLockup } from './BrandLockup'
@@ -8,6 +8,7 @@ import { useAuth } from '../auth/useAuth'
 import { useNotifications } from '../lib/useNotifications'
 import { shelfFinish } from '../lib/appearance'
 import { BrowseNavigation } from './BrowseNavigation'
+import { RouteLoadingState } from './ContentSkeletons'
 
 const navigation = [
   { to: '/', label: 'Home', icon: HomeIcon, end: true },
@@ -86,7 +87,7 @@ export function Layout({ navigation: historyAction }: { navigation: NavigationTy
       {demo && <div role="region" aria-label="Public demo" className="border-b border-line bg-surface-2 px-4 py-2 text-center text-xs text-ink-muted">Public demo · Get and Send use sample books · No outside download or email · Changes may reset at any time</div>}
 
       <main id="main-content" ref={mainRef} tabIndex={-1} className="page-gutters mx-auto w-full max-w-content py-6 outline-none sm:py-10">
-        <Outlet />
+        <Suspense fallback={<RouteLoadingState />}><Outlet /></Suspense>
       </main>
       <BrowseNavigation profile={profile} main={mainRef} navigation={historyAction} />
 

@@ -2,7 +2,7 @@ import { Suspense, lazy } from 'react'
 import { Navigate, Route, Routes, useLocation, useNavigationType, useParams, type Location } from 'react-router-dom'
 import { RequireAdmin, RequireAdult, RequireAuth, RequireDiscover } from './auth/RequireAuth'
 import { useAuth } from './auth/useAuth'
-import { BrandMark } from './components/BrandMark'
+import { RouteLoadingState } from './components/ContentSkeletons'
 import { Layout } from './components/Layout'
 import { AuthorDetailRoute } from './pages/AuthorDetail'
 import { BookDetailRoute } from './pages/BookDetail'
@@ -73,16 +73,7 @@ const ReaderPage = lazy(() =>
 )
 
 function RouteFallback() {
-  return (
-    <div
-      role="status"
-      aria-live="polite"
-      className="flex min-h-[50vh] items-center justify-center"
-    >
-      <BrandMark className="h-8 w-8 animate-pulse text-ink-faint" />
-      <span className="sr-only">Loading…</span>
-    </div>
-  )
+  return <div className="page-gutters mx-auto w-full max-w-content py-6 sm:py-10"><RouteLoadingState /></div>
 }
 
 export default function App() {
@@ -130,7 +121,7 @@ export default function App() {
         </Route>
         <Route path="*" element={<NotFound />} />
       </Routes>
-      {backgroundLocation && (
+      {backgroundLocation && <Suspense fallback={null}>
         <Routes>
           <Route element={<RequireAuth />}>
             <Route element={<RequireAdult />}>
@@ -138,7 +129,7 @@ export default function App() {
             </Route>
           </Route>
         </Routes>
-      )}
+      </Suspense>}
     </Suspense>
   )
 }

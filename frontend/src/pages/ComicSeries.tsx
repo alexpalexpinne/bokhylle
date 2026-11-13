@@ -1,3 +1,4 @@
+import { SeriesDetailSkeleton } from '../components/ContentSkeletons'
 import { useEffect, useState } from 'react'
 import { Link, useSearchParams, useParams } from 'react-router-dom'
 import { ArrowLeft } from 'lucide-react'
@@ -49,7 +50,7 @@ export function ComicSeries() {
   const error = active?.error
   if (!Number.isSafeInteger(id) || id <= 0) return <p className="text-danger">Invalid series link.</p>
   if (error) return <p role="alert" className="border-l-2 border-danger pl-4 text-sm text-danger">{error}</p>
-  if (!series) return <p role="status" className="text-sm text-ink-muted">Loading series…</p>
+  if (!series) return <SeriesDetailSkeleton />
 
   const current = series.volumes.find((volume) => volume.id === series.reading.current?.bookId)
   const next = series.volumes.find((volume) => volume.id === series.reading.nextBookId)
