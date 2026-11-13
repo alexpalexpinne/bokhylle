@@ -50,6 +50,10 @@ During onboarding, each adult chooses language and format preferences. These pre
 
 ### Private and shared books
 
+For a visual example, open **Help → Explore household sharing and personal
+shelves**. Choose a fictional adult or child to compare their available books
+and personal shelf. This guide does not read or switch actual household profiles.
+
 Each adult chooses a **Default for new books** in **Profile → Reading preferences → New book sharing**. The initial default is **Shared with the household**. Discover, direct file imports, and catalogue downloads use that saved preference. Before adding a book, Discover shows a read-only lock or household icon beside the dialog's Close control, with a tooltip describing the saved default. Change the default in your profile, or change an acquired book's sharing from its book page. The choice is saved before background work starts; changing the account default does not change earlier books or active requests.
 
 The book page shows a lock for **Private**, or a household icon for **Shared with household**, at the top right of its header, aligned with the Library back link, with a tooltip and accessible label. On a book you acquired, select this icon to open sharing settings and save your choice. Borrowed books show a read-only icon. The marker reports actual household visibility: another owner's shared choice can keep a book shared even when your addition is private. For several books, open **Library → My shelf → More → Change sharing for several books**, select books you acquired, and choose **Make private** or **Share with household**. Shared books borrowed from another person cannot be selected. This works for EPUB, PDF, and CBZ, including individual comic volumes.

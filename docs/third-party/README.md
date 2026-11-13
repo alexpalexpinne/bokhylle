@@ -16,6 +16,13 @@ The bundled IBM Plex Sans, Newsreader, and Source Serif 4 fonts use the SIL
 Open Font License 1.1. Their copyright notices and license texts ship with
 the web app in `frontend/public/licenses/`.
 
+The household bookcase illustration is generated with the Anatomy SVG kit
+(MIT, © 2026 Ryan). Its build-time source and license are in
+`scripts/illustrations/vendor/anatomy/`; the notice ships in the web app at
+`/licenses/anatomy.txt` and on the static website as
+`assets/ANATOMY-LICENSE.txt`. The app and website share the generated drawing
+and fictional interaction model. The drawing kit is not bundled at runtime.
+
 The production reader bundles Epub.js 0.3.93 (BSD 2-Clause) and PDF.js
 6.3.289 (Apache 2.0), including the PDF.js worker and its image decoders. Their package license
 texts ship at `/licenses/epubjs.txt` and `/licenses/pdfjs.txt` in the built

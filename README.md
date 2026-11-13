@@ -50,6 +50,19 @@ The previews show the isolated demo's selected classics and their covers from [S
 </details>
 
 <details>
+<summary>See how household sharing works</summary>
+
+The website and Help include an interactive example household. Choose an adult
+or child to compare available books with their personal shelf. The example uses
+fictional profiles and books.
+
+<p align="center">
+  <img src="docs/media/household-sharing-desktop.png" alt="An example household bookcase showing Mira’s available books and separate personal shelf" width="100%">
+</p>
+
+</details>
+
+<details>
 <summary>See the book page</summary>
 
 Read in Bokhylle or send the selected file to your reader. Its sharing marker

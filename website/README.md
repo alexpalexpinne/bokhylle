@@ -23,6 +23,18 @@ served from a public domain.
 
 ## Refresh the previews
 
+The household-sharing explainer uses a fictional five-book household. It shows
+available books separately from the selected reader's private personal shelf;
+the child Library view contains only assigned books. Its drawing and controls
+are shared with the optional guide in the app's Help page. JavaScript enhances
+ordinary explanatory text, and motion occurs only after reader selection.
+
+Regenerate it with `node scripts/illustrations/build-household-bookcase.mjs`.
+With the local website on port 8082, run
+`node frontend/scripts/capture-bookcase.mjs` to refresh its desktop and phone
+previews in `docs/media/`. See the [drawing notes](../scripts/illustrations/README.md)
+for sources and licensing.
+
 Home, household library, and EPUB reader previews use the isolated demo's
 selected Standard Ebooks editions and their actual covers. The reader opens
 *Dracula* in **Paper**, matching the other public screenshots. Keep the

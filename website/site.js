@@ -8,3 +8,15 @@ const demoUrl = configuredDemoUrl || (localHost
 for (const link of document.querySelectorAll('.demo-link')) {
   link.href = demoUrl
 }
+
+const bookcase = document.querySelector('[data-household-bookcase]')
+if (bookcase) {
+  const observer = new IntersectionObserver((entries) => {
+    if (!entries.some((entry) => entry.isIntersecting)) return
+    observer.disconnect()
+    import('./assets/household-bookcase.js').catch(() => {
+      // The ordinary sharing explanation remains available if enhancement fails.
+    })
+  }, { rootMargin: '300px 0px' })
+  observer.observe(bookcase)
+}

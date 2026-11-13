@@ -26,6 +26,7 @@ import browsingErrorsSpec from './specs/browsing-errors.mjs'
 import profileAppearanceSpec from './specs/profile-appearance.mjs'
 import searchStatesSpec from './specs/search-states.mjs'
 import loadingStatesSpec from './specs/loading-states.mjs'
+import householdBookcaseSpec from './specs/household-bookcase.mjs'
 import searchCancellationSpec from './specs/search-cancellation.mjs'
 import profileHelpSpec from './specs/profile-help.mjs'
 import chunkRecoverySpec from './specs/chunk-recovery.mjs'
@@ -101,6 +102,7 @@ const allSpecs = [
   { name: 'profile-appearance', run: profileAppearanceSpec, auth: false },
   { name: 'search-states', run: searchStatesSpec, auth: false },
   { name: 'loading-states', run: loadingStatesSpec, auth: false },
+  { name: 'household-bookcase', run: householdBookcaseSpec, auth: false },
   { name: 'search-cancellation', run: searchCancellationSpec, auth: false },
   { name: 'profile-help', run: profileHelpSpec, auth: false },
   { name: 'chunk-recovery', run: chunkRecoverySpec, auth: false },
