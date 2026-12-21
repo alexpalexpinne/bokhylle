@@ -5,6 +5,7 @@ const books = Array.from({ length: 48 }, (_, index) => ({ id: 9200 + index, titl
 const suggestions = books.slice(0, 36).map((book, index) => ({ ...book, bookId: book.id, source: 'household', ownership: 'household', reasonType: 'taste', reasonLabel: 'Matches your interests: Fantasy', subjects: ['Fantasy'], recommendationKey: String(index + 1).padStart(64, '0'), cta: 'explore' }))
 
 export default async function browseRestoration(page, { base }) {
+  let booksReady
   await page.route('**/api/**', async (route) => {
     const url = new URL(route.request().url())
     const path = url.pathname
@@ -14,6 +15,7 @@ export default async function browseRestoration(page, { base }) {
     else if (path === '/api/profile/onboarding') body = { onboarded: true, interests: ['fantasy'] }
     else if (path === '/api/notifications') body = { items: [], unread: 0, pendingRequests: 0, pendingRequestItems: [] }
     else if (path === '/api/books') {
+      await booksReady
       const number = Number(url.searchParams.get('page') ?? 1)
       body = { items: books.slice((number - 1) * 24, number * 24), total: books.length, page: number, pageSize: 24, letters: [] }
     } else if (/^\/api\/books\/\d+$/.test(path)) {
@@ -44,6 +46,24 @@ export default async function browseRestoration(page, { base }) {
   await page.waitForURL(`${base}/library`)
   await page.waitForFunction((y) => document.querySelectorAll('.shelf-grid-cell').length === 48 && Math.abs(window.scrollY - y) < 3, libraryY)
   expect(await page.evaluate(() => document.activeElement.getAttribute('href')) === '/library/9239', 'Back restores the book link focus as well as the expanded library and scroll position')
+
+  // Give the reader time to focus search while the saved book is still loading.
+  await book.click()
+  await page.getByRole('heading', { name: 'Fictional Browse 40', exact: true, level: 1 }).waitFor()
+  await page.clock.setFixedTime(new Date(Date.now() + 150_000))
+  let releaseBooks
+  booksReady = new Promise((resolve) => { releaseBooks = resolve })
+  await page.goBack()
+  const search = page.getByRole('textbox', { name: /^Search (your shelf|the household library)$/ })
+  try {
+    await search.focus()
+    expect(await book.count() === 0, 'the book must still be waiting for its response')
+  } finally {
+    releaseBooks()
+  }
+  await book.waitFor()
+  expect(await search.evaluate((field) => document.activeElement === field), 'a delayed Back restoration must leave focus in search')
+  expect(await page.evaluate(() => window.scrollY === 0), 'restoring the old book must stop once the reader focuses search')
 
   await page.getByRole('link', { name: 'Home', exact: true }).click()
   await page.getByRole('region', { name: 'Picked for you books', exact: true }).waitFor()

@@ -1,5 +1,5 @@
 import { type FormEvent, useEffect, useRef, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { useLocation, useSearchParams } from 'react-router-dom'
 import { ApiError } from '../api/client'
 import {
   type DiscoverPage,
@@ -80,6 +80,7 @@ export function useDiscoverSearch({
   setNotice: (message: string | null) => void
 }) {
   const [searchParams, setSearchParams] = useSearchParams()
+  const { pathname } = useLocation()
   const [type, setType] = useState<SearchType>(() => {
     const value = searchParams.get('type')
     return value === 'title' || value === 'author' || value === 'isbn' || value === 'subject'
@@ -153,12 +154,18 @@ export function useDiscoverSearch({
 
   async function runSearch(text: string, kind: SearchType) {
     const trimmed = text.trim()
-    if (!trimmed) {
+    // A pending debounce can fire after the browser has left Discover but
+    // before React has unmounted this route.
+    if (!trimmed || window.location.pathname !== pathname) {
       return
     }
 
     setType(kind)
-    setSearchParams({ q: trimmed, type: kind }, { replace: true })
+    const next = new URLSearchParams({ q: trimmed, type: kind })
+    // Replacing an identical URL discards the history key used by Back.
+    if (next.toString() !== new URLSearchParams(window.location.search).toString()) {
+      setSearchParams(next, { replace: true })
+    }
 
     try {
       sessionStorage.setItem(`bokhylle.discover.last.${userId}`, JSON.stringify({ q: trimmed, type: kind }))

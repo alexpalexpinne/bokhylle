@@ -4,7 +4,7 @@
 
 - Guide new administrators from an empty library to the first page of a local book. Show scan progress, folder guidance and a direct Read action. Put the current book and its latest saved place first on Home.
 - Keep reading during temporary save failures, retry the newest page on navigation and offer a choice when two readers disagree. Make Display, restart and completion reachable on small screens and fit comics to the available space.
-- Keep Library scope, filters, pagination and position when opening a book and going back. Restore permitted destinations after sign-in. Show all matching books, including results beyond the first 50.
+- Keep Library scope, filters, pagination and position when opening a book and going back. Keep focus in search if you start typing while the page reloads. Restore permitted destinations after sign-in. Show all matching books, including results beyond the first 50.
 - Preserve file IDs for unambiguous moves. Pause access to replacements until an administrator reviews them. Report incomplete file deletions in Settings → Library and allow retry after fixing storage access.
 - Recover interrupted imports from a verified library copy even when the source has moved. Keep deliveries tied to the selected file and verify the library copy before watch-folder cleanup.
 - Read explicit EPUB series metadata and offer a preview of corrections for earlier automatic links. Preserve manual assignments.

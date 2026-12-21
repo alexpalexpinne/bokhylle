@@ -18,7 +18,10 @@ export function BrowseNavigation({ profile, main, navigation }: { profile: strin
     const saved = navigation === 'POP' ? readBrowseState<Position>(key) : undefined
     const previous = history.scrollRestoration
     history.scrollRestoration = 'manual'
-    let restoring = !!saved
+    // A reader can focus the returning page before the route commits, or
+    // while a saved book is still loading. Keep that choice on either path.
+    const alreadyFocused = document.activeElement !== content && content.contains(document.activeElement)
+    let restoring = !!saved && !alreadyFocused
     let focus: string | null = saved?.focus ?? null
     let focusRail: string | null = saved?.focusRail ?? null
     const snapshot = () => {
@@ -50,20 +53,24 @@ export function BrowseNavigation({ profile, main, navigation }: { profile: strin
     sizes.observe(content)
     const frame = requestAnimationFrame(() => {
       if (saved) restore()
-      else if (!samePage) {
+      else if (!samePage && !alreadyFocused) {
         window.scrollTo({ top: 0, behavior: 'instant' })
         if (navigation !== 'POP') content.focus({ preventScroll: true })
       }
     })
-    const stop = () => { restoring = false; snapshot() }
+    const stop = () => {
+      cancelAnimationFrame(frame)
+      restoring = false
+      snapshot()
+    }
     const timer = window.setTimeout(stop, 4000)
     const onFocus = (event: FocusEvent) => {
       const target = event.target
       if (target instanceof HTMLAnchorElement && content.contains(target)) {
         focus = target.getAttribute('href')
         focusRail = (target.closest('[data-browse-rail]') as HTMLElement | null)?.dataset.browseRail ?? null
-        snapshot()
       }
+      stop()
     }
     const onClick = (event: MouseEvent) => {
       const link = event.target instanceof Element ? event.target.closest('a[href]') : null
