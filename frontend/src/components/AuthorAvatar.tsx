@@ -1,3 +1,5 @@
+import { useAuth } from '../auth/useAuth'
+
 export function AuthorAvatar({
   authorId,
   provider,
@@ -11,7 +13,8 @@ export function AuthorAvatar({
   name: string
   className?: string
 }) {
-  const photo = authorId != null
+  const { demo } = useAuth()
+  const photo = demo ? null : authorId != null
     ? `/api/authors/${authorId}/photo`
     : provider === 'openlibrary' && providerKey
       ? `/api/discover/authors/photo?providerKey=${encodeURIComponent(providerKey)}`

@@ -3,6 +3,35 @@ use std::path::{Path, PathBuf};
 use crate::error::AppError;
 use crate::settings::{self, Settings};
 
+pub(crate) async fn blocking<T: Send + 'static>(
+    job: impl FnOnce() -> Result<T, AppError> + Send + 'static,
+) -> Result<T, AppError> {
+    tokio::task::spawn_blocking(job)
+        .await
+        .map_err(|e| AppError::Unavailable(e.to_string()))?
+}
+
+/// Create the application's own staging folders one level at a time. An
+/// existing symlink must not redirect placement or cleanup outside config.
+pub(crate) fn staging_dir(config: &Path, area: &str) -> Result<PathBuf, AppError> {
+    if Path::new(area).file_name() != Some(area.as_ref()) {
+        return Err(AppError::Unprocessable("Invalid staging folder".into()));
+    }
+    let mut path = config.to_path_buf();
+    for folder in ["staging", area] {
+        path.push(folder);
+        match std::fs::create_dir(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.into()),
+        }
+        if !std::fs::symlink_metadata(&path)?.is_dir() || !is_within(config, &path) {
+            return Err(AppError::Unprocessable("Invalid staging folder".into()));
+        }
+    }
+    Ok(path)
+}
+
 #[derive(Debug)]
 pub struct Paths {
     pub config_dir: PathBuf,
@@ -136,6 +165,21 @@ pub(crate) fn library_target(
         Err(error) => return Err(error.into()),
     }
     Ok(resolved)
+}
+
+/// A missing leaf or parent is distinct from a path which is unreadable,
+/// outside the root or reached through a symlink escaping the library.
+pub(crate) fn existing_library_file(root: &Path, path: &Path) -> Result<Option<PathBuf>, AppError> {
+    let resolved = match library_target(root, path, false) {
+        Ok(resolved) => resolved,
+        Err(AppError::Library(bokhylle_library::LibraryError::Io(error)))
+            if error.kind() == std::io::ErrorKind::NotFound && root.is_dir() =>
+        {
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
+    };
+    Ok(resolved.try_exists()?.then_some(resolved))
 }
 
 #[cfg(test)]

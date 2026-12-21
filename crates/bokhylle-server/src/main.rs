@@ -40,6 +40,9 @@ async fn main() {
         bokhylle_server::demo::validate_installation(&pool, &config_dir)
             .await
             .unwrap_or_else(|error| panic!("refusing unsafe demo installation: {error}"));
+        bokhylle_server::demo::seed_profile_marks(&pool)
+            .await
+            .unwrap_or_else(|error| panic!("failed to prepare demo profile marks: {error}"));
     }
 
     let settings = Settings::new(pool.clone());
@@ -173,6 +176,10 @@ async fn main() {
         });
     }
     if !demo_mode {
+        // Mark interrupted sends before any recovered import can start a new one.
+        if let Err(error) = bokhylle_server::delivery::recover(&state).await {
+            tracing::error!(%error, "delivery recovery failed");
+        }
         bokhylle_server::acquisition_pipeline::recover(&state).await;
         bokhylle_server::acquisition_tracker::spawn(state.clone());
         bokhylle_server::nzb_acquisition::spawn(state.clone());
@@ -184,9 +191,6 @@ async fn main() {
             tracing::warn!(%error, "watch_folder.recovery_failed");
         }
         bokhylle_server::watch_folder::spawn(state.clone());
-        if let Err(error) = bokhylle_server::delivery::recover(&state).await {
-            tracing::error!(%error, "delivery recovery failed");
-        }
 
         let refresher = state.clone();
         tokio::spawn(async move {

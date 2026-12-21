@@ -19,6 +19,9 @@ struct Inner {
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanStatus {
+    /// Only the admin status response exposes the configured server path.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub library_folder: Option<String>,
     pub running: bool,
     pub started_at: Option<i64>,
     pub finished_at: Option<i64>,
@@ -35,6 +38,7 @@ impl ScanState {
     pub fn status(&self) -> ScanStatus {
         let inner = self.inner.lock().expect("scan state lock");
         ScanStatus {
+            library_folder: None,
             running: inner.running,
             started_at: inner.started_at,
             finished_at: inner.finished_at,
@@ -53,6 +57,7 @@ impl ScanState {
         inner.started_at = Some(now_epoch());
         inner.finished_at = None;
         inner.error = None;
+        inner.summary = None;
         true
     }
 

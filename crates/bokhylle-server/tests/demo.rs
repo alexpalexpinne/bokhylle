@@ -109,6 +109,8 @@ async fn demo_home_uses_isolated_taste_signals_without_provider_calls() {
     let first = cookie(&response);
     let user = get_json(&router, "/api/auth/me", &first).await;
     let user_id = user["user"]["id"].as_i64().unwrap();
+    let _ = get_json(&router, "/api/discover/search?q=unlisted+author", &first).await;
+    assert_eq!(provider.calls(), 0, "full demo searches stay local");
     let rails = get_json(&router, "/api/home/rails", &first).await;
     let liked = rails
         .as_array()
@@ -311,6 +313,56 @@ async fn demo_home_uses_isolated_taste_signals_without_provider_calls() {
 }
 
 #[tokio::test]
+async fn demo_profile_marks_preserve_existing_pictures_and_regular_profiles() {
+    let test = common::test_app().await;
+    let cases = [
+        (
+            "demo_adult_11111111111111111111111111111111",
+            None,
+            0,
+            Some("owl"),
+        ),
+        (
+            "demo_child_22222222222222222222222222222222",
+            None,
+            0,
+            Some("fox"),
+        ),
+        (
+            "demo_adult_33333333333333333333333333333333",
+            Some("whale"),
+            0,
+            Some("whale"),
+        ),
+        ("demo_child_44444444444444444444444444444444", None, 1, None),
+        ("ordinary-reader", None, 0, None),
+    ];
+    for (username, mark, version, _) in cases {
+        sqlx::query("INSERT INTO users (username, password_hash, role, avatar_preset, avatar_version) VALUES (?, 'unused-fixture', 'user', ?, ?)")
+            .bind(username)
+            .bind(mark)
+            .bind(version)
+            .execute(&test.state.db)
+            .await
+            .unwrap();
+    }
+    for _ in 0..2 {
+        bokhylle_server::demo::seed_profile_marks(&test.state.db)
+            .await
+            .unwrap();
+        for (username, _, _, expected) in cases {
+            let actual: Option<String> =
+                sqlx::query_scalar("SELECT avatar_preset FROM users WHERE username = ?")
+                    .bind(username)
+                    .fetch_one(&test.state.db)
+                    .await
+                    .unwrap();
+            assert_eq!(actual.as_deref(), expected, "{username}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn demo_entry_switch_and_guard() {
     let test = common::test_app().await;
     let mut state = test.state.clone();
@@ -323,6 +375,7 @@ async fn demo_entry_switch_and_guard() {
     let body = to_bytes(adult.into_body(), usize::MAX).await.unwrap();
     let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(json["user"]["profileType"], "adult");
+    assert_eq!(json["user"]["avatarPreset"], "owl");
     let adult_name = json["user"]["username"].as_str().unwrap().to_string();
 
     let child = router
@@ -341,6 +394,7 @@ async fn demo_entry_switch_and_guard() {
     let body = to_bytes(child.into_body(), usize::MAX).await.unwrap();
     let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(json["user"]["profileType"], "child");
+    assert_eq!(json["user"]["avatarPreset"], "fox");
     assert_ne!(json["user"]["username"], adult_name);
 
     let other = enter(&router, "adult").await;
@@ -844,6 +898,21 @@ async fn demo_child_requests_are_visible_and_decidable_only_within_the_visitor_p
             .unwrap()
             .len(),
         1
+    );
+    assert_eq!(first_notifications["unread"], 0);
+    assert_eq!(
+        first_notifications["items"][0]["requestId"],
+        first_request_id
+    );
+    assert_eq!(
+        first_notifications["items"][0]["title"],
+        "Black Beauty was added to Child reader’s shelf."
+    );
+    assert!(first_notifications["items"][0]["body"].is_null());
+    assert_eq!(second_notifications["unread"], 1);
+    assert_eq!(
+        second_notifications["items"][0]["requestId"],
+        second_request_id
     );
     let child_id: i64 = sqlx::query_scalar("SELECT user_id FROM book_requests WHERE id = ?")
         .bind(first_request_id)

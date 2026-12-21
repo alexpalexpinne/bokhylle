@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { ApiError, apiRoute } from '../api/client'
 import { AuthContext, type User } from './context'
-import { onSessionExpired } from './session'
+import { announceSessionChange, onOtherTabSessionChange, onSessionExpired } from './session'
 import { clearHomeSnapshots } from '../lib/homeSnapshot'
 
 export function AuthProvider({ children }: { children: ReactNode }) {
@@ -31,6 +31,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let cancelled = false
+    const unsubscribe = onOtherTabSessionChange(() => {
+      // Drop the old reader and its pending writes before reloading under
+      // the new cookie. Never carry an adult's search into another profile.
+      cancelled = true
+      clearHomeSnapshots()
+      setLoading(true)
+      setUser(null)
+      window.location.replace('/')
+    })
 
     apiRoute('/api/demo', '/api/demo')
       .then((data) => { if (!cancelled) setDemo(data.enabled) })
@@ -59,7 +68,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     return () => {
       cancelled = true
+      unsubscribe()
     }
+  }, [])
+
+  const changeSession = useCallback((next: User | null) => {
+    clearHomeSnapshots()
+    announceSessionChange()
+    setUser(next)
   }, [])
 
   const login = useCallback(
@@ -68,37 +84,33 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         method: 'POST',
         json: { username, password, remember },
       })
-      setUser(data.user)
+      changeSession(data.user)
     },
-    [],
+    [changeSession],
   )
 
   const logout = useCallback(async () => {
     await apiRoute('/api/auth/logout', '/api/auth/logout', { method: 'POST' })
-    clearHomeSnapshots()
-    setUser(null)
-  }, [])
+    changeSession(null)
+  }, [changeSession])
 
   const logoutAll = useCallback(async () => {
     await apiRoute('/api/auth/logout-all', '/api/auth/logout-all', { method: 'POST' })
-    clearHomeSnapshots()
-    setUser(null)
-  }, [])
+    changeSession(null)
+  }, [changeSession])
 
   const enterDemo = useCallback(async (profile: 'adult' | 'child') => {
     const data = await apiRoute('/api/demo/enter', '/api/demo/enter', {
       method: 'POST',
       json: { profile },
     })
-    clearHomeSnapshots()
-    setUser(data.user)
-  }, [])
+    changeSession(data.user)
+  }, [changeSession])
 
   const switchDemo = useCallback(async () => {
     const data = await apiRoute('/api/demo/switch', '/api/demo/switch', { method: 'POST' })
-    clearHomeSnapshots()
-    setUser(data.user)
-  }, [])
+    changeSession(data.user)
+  }, [changeSession])
 
   const value = useMemo(
     () => ({ user, loading, demo, login, logout, logoutAll, refresh, enterDemo, switchDemo }),

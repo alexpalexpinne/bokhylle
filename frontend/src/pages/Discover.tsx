@@ -708,7 +708,7 @@ export function Discover({ detailOnly = false }: { detailOnly?: boolean }) {
         eyebrow="Discover"
         title="Find something worth reading"
         description={demo
-          ? 'Search the prepared sample library. Try Get to move a book to your shelf; no outside download occurs.'
+          ? 'Choose a sample book to add to your shelf. Follow the simulated download and delivery in Activity.'
           : 'Search a world of books and add the ones you want. Bokhylle fetches them and files them on your shelf.'}
         actions={!demo ? <Link to="/catalogues" className="inline-flex items-center gap-1 text-sm text-accent hover:text-accent-strong">Browse catalogues <ArrowRight size={15} /></Link> : undefined}
       />
@@ -806,7 +806,7 @@ export function Discover({ detailOnly = false }: { detailOnly?: boolean }) {
         {loading
           ? 'Searching…'
           : searched
-            ? `${visibleItems.length} results${languageActive ? ` in ${effectiveLanguages.map((value) => value.toUpperCase()).join('/')}` : ''}`
+            ? `${visibleItems.length} ${visibleItems.length === 1 ? 'result' : 'results'}${languageActive ? ` in ${effectiveLanguages.map((value) => value.toUpperCase()).join('/')}` : ''}`
             : ''}
       </p>
 
@@ -1019,10 +1019,10 @@ export function Discover({ detailOnly = false }: { detailOnly?: boolean }) {
                 ) : !onShelf ? (
                   <>
                     <Button variant={demo ? 'secondary' : 'primary'} className={demo ? 'border border-ink/20' : 'order-first col-span-2 sm:order-none'} disabled={detailLoading || shelfBusy !== null} onClick={() => demo ? void tryDemoGet(ownedBookId, selected.providerKey) : void addOwnedToShelf()}>
-                      {demo ? 'Get for my shelf' : 'Add to my shelf'}
+                      Add to my shelf
                     </Button>
                     {demo && <Button variant="primary" className="order-first col-span-2 sm:order-none" disabled={detailLoading || shelfBusy !== null} onClick={() => void tryDemoGet(ownedBookId, selected.providerKey, true)}>
-                      <Send size={14} aria-hidden /> Get &amp; Send to Kindle
+                      <Send size={14} aria-hidden /> Simulate Get &amp; Send
                     </Button>}
                   </>
                 ) : null}
@@ -1046,8 +1046,11 @@ export function Discover({ detailOnly = false }: { detailOnly?: boolean }) {
           {notice && (
             <p role="status" className="mb-5 text-sm text-ink-soft">{notice}</p>
           )}
+          {demo && selectedStatus === 'IN_LIBRARY' && !onShelf && (
+            <p className="mb-5 border-l-2 border-accent pl-4 text-sm text-ink-soft">Adding a sample book simulates a download in Activity. You can also try delivery to Demo Kindle. No email is sent.</p>
+          )}
           {demo && selectedStatus === 'NOT_IN_LIBRARY' && (
-            <p className="mb-5 border-l-2 border-accent pl-4 text-sm text-ink-soft">This title is outside the prepared sample library. Try Get on one of the sample books to follow the demo activity.</p>
+            <p className="mb-5 border-l-2 border-accent pl-4 text-sm text-ink-soft">Only books from the sample library can be added in this demo.</p>
           )}
           <div className="grid grid-cols-[7rem_minmax(0,1fr)] items-start gap-x-5 sm:grid-cols-[8rem_minmax(0,1fr)] sm:grid-rows-[min-content_1fr]">
             <div className="w-28 self-start overflow-hidden rounded-[3px] bg-surface-2 shadow-card sm:row-span-2 sm:w-32">
@@ -1110,7 +1113,7 @@ export function Discover({ detailOnly = false }: { detailOnly?: boolean }) {
                 )}
                 {isbn && <DetailRow label="ISBN" value={isbn} />}
                 {selectedStatus === 'IN_LIBRARY' && (
-                  <DetailRow label="Status" value="Already in your library" />
+                  <DetailRow label="Status" value={onShelf ? 'On my shelf' : 'Available in the household library'} />
                 )}
                 {selectedStatus === 'DOWNLOADING' && (
                   <DetailRow label="Status" value="Already on its way" />
@@ -1191,7 +1194,7 @@ export function Discover({ detailOnly = false }: { detailOnly?: boolean }) {
           </div>
 
           {(ownedDetail?.description ?? detail?.description) && (
-            <p className="mt-5 max-h-52 overflow-y-auto whitespace-pre-line text-sm leading-relaxed text-ink-soft">
+            <p className="mt-5 whitespace-pre-line text-sm leading-relaxed text-ink-soft">
               {descriptionText(ownedDetail?.description ?? detail?.description ?? '')}
             </p>
           )}
@@ -1303,8 +1306,8 @@ function DiscoveryCard({
         </p>
       )}
       {status === 'IN_LIBRARY' && (
-        <p className="mt-2 font-sans text-[10px] uppercase tracking-[0.16em] text-success">
-          {result.onShelf ? 'On my shelf' : 'In library'}
+        <p className="mt-2 font-sans text-xs text-success">
+          {result.onShelf ? 'On my shelf' : 'Available in the household library'}
         </p>
       )}
       {status === 'DOWNLOADING' && (
@@ -1315,7 +1318,7 @@ function DiscoveryCard({
           type="button"
           disabled={adding}
           onClick={onAdd}
-          className="mt-2 inline-flex items-center gap-1 font-sans text-[11px] font-medium uppercase tracking-[0.18em] text-accent transition-colors hover:text-accent-strong disabled:opacity-50"
+          className="mt-1 inline-flex min-h-12 items-center gap-1 font-sans text-sm font-medium text-accent transition-colors hover:text-accent-strong disabled:opacity-50 sm:min-h-9"
         >
           {adding ? canAcquire ? 'Getting…' : 'Asking…' : canAcquire ? 'Get' : 'Ask to add'}
           {!adding && <ArrowRight size={12} aria-hidden />}
@@ -1326,9 +1329,9 @@ function DiscoveryCard({
           type="button"
           disabled={shelfBusy}
           onClick={onAddToShelf}
-          className="mt-2 inline-flex items-center gap-1 font-sans text-[11px] font-medium uppercase tracking-[0.18em] text-accent transition-colors hover:text-accent-strong disabled:opacity-50"
+          className="mt-1 inline-flex min-h-12 items-center gap-1 font-sans text-sm font-medium text-accent transition-colors hover:text-accent-strong disabled:opacity-50 sm:min-h-9"
         >
-          {shelfBusy ? 'Starting…' : demo ? 'Try Get' : 'Add to my shelf'}
+          {shelfBusy ? 'Adding…' : 'Add to my shelf'}
         </button>
       )}
     </article>

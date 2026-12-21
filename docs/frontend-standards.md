@@ -41,8 +41,18 @@ the task over a new abstraction.
   arrives, so a blank library does not flash irrelevant filters.
 - Keep Profile task sections separate: reading preferences, reader delivery,
   taste, integrations, and account security. The overview links to each task.
-  Show Format and Language as quick library filters when those facets exist;
-  keep Collection, Series, and Subject under More filters.
+- Library browse controls sit on the scope row. On wider screens show Format
+  and Language as quick filters when those facets exist, then More filters for
+  Collection, Series and Subject, then Sort; each control shows its current
+  value and opens the shared menu with that choice checked, not the browser's
+  select list. On phones show Filters and Sort as one row of 48px buttons,
+  with every filter in the Filters sheet and Format and Language as chips.
+  Facet lists show their six most common choices with Show all, offer search
+  from 13 choices, and never scroll inside the panel. Mark only a choice that
+  narrows the results; choosing it again clears it. Applied filters appear as
+  removable pills below the controls. Keep the controls mounted while results
+  reload, offer Sort and filters only where they change the list, and show
+  publication tabs only when the library has both books and comics.
 
 ## Forms and feedback
 
@@ -50,7 +60,11 @@ the task over a new abstraction.
   shared `LoadingState` for new content placeholders: reserve space immediately,
   reveal the visual and status announcement after 200 ms, and hide placeholder
   shapes from assistive technology. Match book, author, and series placeholders
-  to their content, and respect reduced motion. Keep useful results visible
+  to their content, including the book header's cover field, stacked mobile
+  reading actions and personal action row, and respect reduced motion.
+  Placeholders use the theme's gentle `animate-pulse`, never a stronger blink.
+  Full-screen opening states before the app shell use `AppLoadingState`, the
+  bookshelf mark with its shelving motion. Keep useful results visible
   during refreshes. Unknown or empty Library shelves use a loading message
   instead of invented books. Buttons and active acquisition steps may retain
   their inline spinners; show measured progress when it is available.
@@ -66,8 +80,9 @@ the task over a new abstraction.
   and explain that earlier keys may have been saved.
 - Keep action confirmation and Undo visible in the current viewport when the
   affected book or shelf disappears. Use the shared desktop popover/mobile sheet
-  for occasional book actions. Failed browsing requests retain useful results
-  and offer a nearby retry; failures must not masquerade as empty shelves.
+  (`PopoverSheet`) for occasional book actions and library filters. Failed
+  browsing requests retain useful results and offer a nearby retry; failures
+  must not masquerade as empty shelves.
 - Keep connection testing distinct from saving. Put its result beside that
   connection, with enough detail to act on a failure.
 - Use consistent states: **Not configured**, **Checking**, **Connected**, and

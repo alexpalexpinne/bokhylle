@@ -44,7 +44,7 @@ pub async fn prune(config_dir: &Path) -> std::io::Result<u64> {
     const MAX_BYTES: u64 = 256 * 1024 * 1024;
     let mut files: Vec<(PathBuf, std::time::SystemTime, u64)> = Vec::new();
     let mut removed = 0;
-    for folder in ["provider-covers", "authors"] {
+    for folder in ["provider-covers", "authors", "cover-sizes"] {
         let dir = config_dir.join("cache").join(folder);
         let mut entries = match tokio::fs::read_dir(&dir).await {
             Ok(entries) => entries,
@@ -94,7 +94,8 @@ mod tests {
         let durable = temp.path().join("artwork/covers/book.jpg");
         let legacy = temp.path().join("cache/covers/book.jpg");
         let disposable = temp.path().join("cache/provider-covers/old.jpg");
-        for path in [&durable, &legacy, &disposable] {
+        let sized = temp.path().join("cache/cover-sizes/v1-160-sample");
+        for path in [&durable, &legacy, &disposable, &sized] {
             write_atomic(path, b"cover").await.unwrap();
             let file = std::fs::File::options().write(true).open(path).unwrap();
             file.set_times(
@@ -104,7 +105,8 @@ mod tests {
             )
             .unwrap();
         }
-        assert_eq!(prune(temp.path()).await.unwrap(), 1);
+        assert_eq!(prune(temp.path()).await.unwrap(), 2);
+        assert!(!sized.exists());
         assert!(durable.exists());
         assert!(legacy.exists());
         assert!(!disposable.exists());

@@ -144,7 +144,7 @@ pub async fn create(
     let mut tx = state.db.begin().await?;
     for book_id in &starting_books {
         let owned: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM book_files f JOIN editions e ON e.id = f.edition_id WHERE e.book_id = ?)",
+            "SELECT EXISTS(SELECT 1 FROM available_book_files f JOIN editions e ON e.id = f.edition_id WHERE e.book_id = ?)",
         ).bind(book_id).fetch_one(&mut *tx).await?;
         if !owned {
             return Err(AppError::Unprocessable(format!(

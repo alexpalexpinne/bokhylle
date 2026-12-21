@@ -305,7 +305,7 @@ async fn primary_formats(
 ) -> Result<std::collections::HashMap<i64, String>, AppError> {
     let formats: Vec<(i64, String)> = sqlx::query_as(
         "SELECT e.book_id, f.format
-         FROM book_files f
+         FROM available_book_files f
          JOIN editions e ON e.id = f.edition_id
          ORDER BY e.book_id, CASE f.format WHEN 'epub' THEN 0 ELSE 1 END, f.id",
     )
@@ -396,17 +396,11 @@ pub async fn download(
     Path(id): Path<i64>,
     OpdsUser(user): OpdsUser,
     State(state): State<AppState>,
+    request: axum::extract::Request,
 ) -> Result<Response, AppError> {
-    crate::services::sharing::require_access(&state.db, user.id, id).await?;
-    if crate::auth::profile_type(&state.db, user.id).await? == "child"
-        && !crate::user_books::contains(&state.db, user.id, id).await?
-    {
-        return Err(AppError::NotFound("book not found".to_string()));
-    }
-
-    let file: Option<(String, String, String)> = sqlx::query_as(
-        "SELECT f.path, f.format, b.title
-         FROM book_files f
+    let target: Option<(i64, String, String)> = sqlx::query_as(
+        "SELECT f.id, f.format, b.title
+         FROM available_book_files f
          JOIN editions e ON e.id = f.edition_id
          JOIN books b ON b.id = e.book_id
          WHERE e.book_id = ?
@@ -416,38 +410,20 @@ pub async fn download(
     .bind(id)
     .fetch_optional(&state.db)
     .await?;
-    let Some((path, format, title)) = file else {
-        return Err(AppError::NotFound("no file for this book".to_string()));
+    let Some((file_id, format, title)) = target else {
+        return Err(AppError::NotFound("book not found".to_string()));
     };
-
-    if !tokio::fs::try_exists(&path).await? {
-        return Err(AppError::NotFound("the book file is missing".to_string()));
-    }
-    // Books can be tens of megabytes; never read them on a runtime worker.
-    let bytes = tokio::task::spawn_blocking(move || std::fs::read(&path))
-        .await
-        .map_err(|error| AppError::Unavailable(error.to_string()))??;
-    let content_type = match format.as_str() {
-        "pdf" => "application/pdf",
-        "cbz" => "application/vnd.comicbook+zip",
-        _ => "application/epub+zip",
-    };
+    let file = crate::services::reader::readable_file(&state, &user, id, file_id).await?;
     let disposition = format!(
         "attachment; filename=\"{}\"",
         download_filename(&title, &format)
     );
 
-    Ok((
-        StatusCode::OK,
-        [
-            (header::CONTENT_TYPE, HeaderValue::from_static(content_type)),
-            (
-                header::CONTENT_DISPOSITION,
-                HeaderValue::from_str(&disposition)
-                    .unwrap_or_else(|_| HeaderValue::from_static("attachment")),
-            ),
-        ],
-        bytes,
+    super::book_stream::serve(
+        file,
+        request,
+        HeaderValue::from_str(&disposition)
+            .unwrap_or_else(|_| HeaderValue::from_static("attachment")),
     )
-        .into_response())
+    .await
 }

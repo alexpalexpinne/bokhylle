@@ -57,3 +57,21 @@ export type LibraryHealth = components['schemas']['LibraryHealth']
 export function fetchLibraryHealth() {
   return apiRoute('/api/admin/library-health', '/api/admin/library-health')
 }
+
+export type FileIssue = components['schemas']['FileIssue']
+export type FileDecision = components['schemas']['ResolutionAction']
+
+export function resolveLibraryFile(fileId: number, sha256: string, action: FileDecision) {
+  return apiRoute('/api/admin/library-health/files/{file_id}', `/api/admin/library-health/files/${fileId}`,
+    { method: 'POST', json: { sha256, action } })
+}
+
+export type SeriesRepair = components['schemas']['SeriesRepair']
+
+export function previewSeries(after: number) {
+  return apiRoute('/api/admin/library-health/series', '/api/admin/library-health/series', { query: { after } })
+}
+
+export function repairSeries({ bookId, version }: SeriesRepair) {
+  return apiRoute('/api/admin/library-health/series', '/api/admin/library-health/series', { method: 'POST', json: { bookId, version } })
+}

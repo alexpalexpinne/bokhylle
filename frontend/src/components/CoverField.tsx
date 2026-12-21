@@ -106,7 +106,7 @@ function toneCss(tone: Tone | null, mode: 'paper' | 'ink'): string {
 }
 
 export function CoverField({ bookId, coverSrc }: { bookId?: number; coverSrc?: string }) {
-  const src = coverSrc ?? (bookId ? coverUrl(bookId) : '')
+  const src = coverSrc ?? (bookId ? `${coverUrl(bookId)}?width=160` : '')
   const key = bookId ? `book:${bookId}` : src
   const [sampledTone, setSampledTone] = useState<{ key: string; tone: Tone | null }>(() => ({ key, tone: readTone(key, bookId) }))
   const tone = sampledTone.key === key ? sampledTone.tone : readTone(key, bookId)

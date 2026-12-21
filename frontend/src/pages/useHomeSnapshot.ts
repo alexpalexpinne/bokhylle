@@ -1,9 +1,8 @@
-import { fetchSeriesContinuations } from '../api/recommendations'
 import { useEffect, useRef, useState } from 'react'
 import { fetchCollection, fetchCollections } from '../api/collections'
 import { ApiError } from '../api/client'
 import {
-  fetchAuthors, fetchBooks, fetchContinueReading, fetchHighlights, fetchHomeRails,
+  fetchAuthors, fetchBooks, fetchHighlights, fetchHomeRails,
   fetchRecent, fetchSpotlight, fetchUpdates,
 } from '../api/library'
 import { heroBlurb } from '../lib/blurb'
@@ -16,7 +15,7 @@ import {
 // Sections keep their own reserved slots; a slow section must not hold up
 // local rails whose requests have already finished.
 export const HOME_SECTIONS = [
-  'spotlight', 'updates', 'continueReading', 'series', 'recent', 'highlights', 'rails', 'shelves', 'authors',
+  'spotlight', 'updates', 'recent', 'highlights', 'rails', 'shelves', 'authors',
 ] as const
 export type HomeSection = typeof HOME_SECTIONS[number] | 'householdBooks'
 const ALL_SECTIONS: HomeSection[] = [...HOME_SECTIONS, 'householdBooks']
@@ -84,11 +83,11 @@ export function useHomeSnapshot({ cacheKey, isChild, canDiscover }: {
         merged = { ...merged, ...patch, loadedAt: Date.now(),
           loadedSections: Array.from(new Set([...merged.loadedSections, section])) }
       } catch (caught) {
-        if (validSession() && !cancelled && ['recent', 'spotlight', 'rails', 'continueReading', 'series'].includes(section)) {
+        if (validSession() && !cancelled && ['recent', 'spotlight', 'rails'].includes(section)) {
           reportError(caught instanceof ApiError ? caught.message : 'Some shelves could not be loaded. Your available books are still shown.')
         }
       } finally {
-        completed.add(section)
+        if (validSession()) completed.add(section)
         if (!cancelled && validSession() && !initialRevealed) {
           // Batch the first local response burst. Empty slots can disappear
           // before books become visible, without waiting for slower sections.
@@ -128,7 +127,6 @@ export function useHomeSnapshot({ cacheKey, isChild, canDiscover }: {
       setPending(pendingSections(false))
       setRefreshPending(false)
       const requests = [
-        fetchSeriesContinuations().then((series) => ({ series })),
         fetchHomeRails().then((rails) => ({ rails })),
         fetchHighlights(12).then((highlights) => ({ highlights })),
         fetchRecent(12).then((recent) => ({ recent })),
@@ -157,11 +155,14 @@ export function useHomeSnapshot({ cacheKey, isChild, canDiscover }: {
     const onFeedback = () => { void feedback() }
     window.addEventListener(HOME_RECOMMENDATIONS_CHANGED, onFeedback)
 
-    // Rapid Back/Forward navigation can reuse a complete recent snapshot
-    // without starting ten more queries and another catalogue refresh.
-    if (retryCount === 0 && recentCompleteSnapshot(initial)) {
-      return () => { cancelled = true; window.removeEventListener(HOME_RECOMMENDATIONS_CHANGED, onFeedback) }
+    let secondary: ReturnType<typeof setTimeout> | undefined
+    const dispose = () => {
+      cancelled = true
+      clearTimeout(revealTimer)
+      clearTimeout(secondary)
+      window.removeEventListener(HOME_RECOMMENDATIONS_CHANGED, onFeedback)
     }
+    if (retryCount === 0 && recentCompleteSnapshot(initial)) return dispose
 
     // The first request is entirely local/cache work. Catalogue refreshes are
     // saved for the next visit and never replace visible recommendations.
@@ -185,22 +186,24 @@ export function useHomeSnapshot({ cacheKey, isChild, canDiscover }: {
       }
     })
 
-    void load('series', fetchSeriesContinuations().then((series) => ({ series })))
     void load('recent', fetchRecent(12).then((recent) => ({ recent })))
     void load('highlights', fetchHighlights(12).then((highlights) => ({ highlights })))
-    void load('continueReading', fetchContinueReading().then((continueReading) => ({ continueReading })))
     void load('rails', fetchHomeRails().then((rails) => ({ rails })))
-    void load('authors', isChild ? Promise.resolve({ authors: [] }) : fetchAuthors().then((authors) => ({ authors })))
     void load('householdBooks', isChild ? Promise.resolve({ householdBooks: 0 }) :
       fetchBooks('recent', 1, 1, { mine: false }).then((page) => ({ householdBooks: page.total })))
     void load('updates', isChild ? Promise.resolve({ updates: null }) : fetchUpdates().then((updates) => ({ updates })))
-    void load('shelves', isChild ? Promise.resolve({ shelves: [] }) : fetchCollections().then(async (collections) => ({
-      shelves: (await Promise.allSettled(collections.filter((collection) => collection.bookCount > 0)
-        .slice(0, 4).map((collection) => fetchCollection(collection.id))))
-        .flatMap((result) => result.status === 'fulfilled' ? [result.value] : []),
-    })))
+    // Leave connection slots for the current book and the opening shelf.
+    secondary = setTimeout(() => {
+      if (!validSession()) return
+      void load('authors', isChild ? Promise.resolve({ authors: [] }) : fetchAuthors(true, false, undefined, 16).then((authors) => ({ authors })))
+      void load('shelves', isChild ? Promise.resolve({ shelves: [] }) : fetchCollections().then(async (collections) => ({
+        shelves: (await Promise.allSettled(collections.filter((collection) => collection.bookCount > 0)
+          .slice(0, 4).map((collection) => fetchCollection(collection.id))))
+          .flatMap((result) => result.status === 'fulfilled' ? [result.value] : []),
+      })))
+    }, 150)
 
-    return () => { cancelled = true; clearTimeout(revealTimer); window.removeEventListener(HOME_RECOMMENDATIONS_CHANGED, onFeedback) }
+    return dispose
   }, [cacheKey, isChild, canDiscover, initial, retryCount])
 
   const store = (next: HomeSnapshot) => {

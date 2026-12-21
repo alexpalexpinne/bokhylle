@@ -28,6 +28,8 @@ def main() -> None:
         parser.error("index.html must contain one demo URL placeholder")
     page = page.replace(placeholder, '<meta name="bokhylle-demo-url" content="'
                         + html.escape(args.demo_url, quote=True) + '" />')
+    # Keep demo links usable without JavaScript, too.
+    page = page.replace('href="http://localhost:8081"', 'href="' + html.escape(args.demo_url, quote=True) + '"')
     args.output.mkdir(parents=True)
     (args.output / "index.html").write_text(page)
     for name in ("site.js", "style.css"):

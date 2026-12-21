@@ -81,10 +81,12 @@ export default async function demo(page, { base }) {
   }
   await page.getByRole('region', { name: 'Picked for you books', exact: true }).getByRole('link').click()
   await page.waitForURL(`${base}/library/77`)
-  await page.getByRole('button', { name: 'Get for my shelf', exact: true }).waitFor()
+  await page.getByRole('button', { name: 'Add to my shelf', exact: true }).waitFor()
 
   await page.goto(`${base}/discover?q=Demo&type=author`, { waitUntil: 'networkidle' })
   const card = page.locator('article').filter({ has: page.getByRole('button', { name: 'Open details for Demo Book' }) })
+  await card.getByText('Available in the household library', { exact: true }).waitFor()
+  await page.getByRole('status').filter({ hasText: /^1 result( in .+)?$/ }).waitFor()
   const cover = card.locator('img')
   await cover.waitFor()
   expect(await cover.getAttribute('src') === '/api/books/77/cover', 'demo search must use the local cover')
@@ -95,26 +97,30 @@ export default async function demo(page, { base }) {
   await page.getByRole('button', { name: 'Open details for Demo Book' }).click()
   const sheet = page.getByRole('dialog', { name: BOOK.title, exact: true })
   expect(await sheet.locator('img').getAttribute('src') === '/api/books/77/cover', 'demo detail sheet must use the local cover')
-  await sheet.getByRole('button', { name: 'Get & Send to Kindle', exact: true }).waitFor()
-  await sheet.getByRole('button', { name: 'Get for my shelf', exact: true }).click()
+  await sheet.getByText(/simulates a download/).waitFor()
+  const details = sheet.getByRole('region', { name: `${BOOK.title} details` })
+  await details.focus()
+  expect(await details.evaluate((element) => document.activeElement === element), 'keyboard readers can reach the sheet scroll region')
+  await sheet.getByRole('button', { name: 'Simulate Get & Send', exact: true }).waitFor()
+  await sheet.getByRole('button', { name: 'Add to my shelf', exact: true }).click()
   expect(sendWhenReady === false, 'shelf-only acquisition must not queue Kindle delivery')
   await page.waitForURL(`${base}/activity`)
   await page.getByText('Demo acquisition in progress').waitFor()
   await page.goto(`${base}/discover?q=Demo&type=title`, { waitUntil: 'networkidle' })
-  expect(await page.getByRole('button', { name: 'Try Get', exact: true }).count() === 0, 'pending demo Get must not be offered again')
+  expect(await page.getByRole('button', { name: 'Add to my shelf', exact: true }).count() === 0, 'pending demo Get must not be offered again')
   await page.getByRole('button', { name: 'Open details for Demo Book' }).click()
   // Wait for the detail response to render before checking status. The demo's
   // prepared file already exists while its simulated acquisition is pending.
   await sheet.getByText(DESCRIPTION, { exact: true }).waitFor()
-  expect(await sheet.getByText('Already in your library', { exact: true }).count() === 0,
+  expect(await sheet.getByText('Available in the household library', { exact: true }).count() === 0,
     'loading the prepared file details must not finish a pending demo Get')
   await sheet.getByText('Already on its way', { exact: true }).waitFor()
   await sheet.getByRole('link', { name: 'Follow in Activity' }).waitFor()
-  expect(await sheet.getByRole('button', { name: 'Get for my shelf', exact: true }).count() === 0,
+  expect(await sheet.getByRole('button', { name: 'Add to my shelf', exact: true }).count() === 0,
     'loading pending details must not offer a repeated demo Get')
   await page.keyboard.press('Escape')
   await card.getByText('On its way', { exact: true }).waitFor()
-  expect(await card.getByRole('button', { name: 'Try Get', exact: true }).count() === 0,
+  expect(await card.getByRole('button', { name: 'Add to my shelf', exact: true }).count() === 0,
     'opening pending details must preserve the search card progress state')
   await page.goto(`${base}/library/77`, { waitUntil: 'networkidle' })
   expect(await page.getByRole('button', { name: 'Getting…', exact: true }).isDisabled(), 'book page must disable repeated Get during acquisition')
@@ -154,7 +160,7 @@ export default async function demo(page, { base }) {
   await page.setViewportSize({ width: 320, height: 844 })
   await page.goto(`${base}/discover?q=Demo&type=title`, { waitUntil: 'networkidle' })
   await page.getByRole('button', { name: 'Open details for Demo Book' }).click()
-  const getAndSend = sheet.getByRole('button', { name: 'Get & Send to Kindle', exact: true })
+  const getAndSend = sheet.getByRole('button', { name: 'Simulate Get & Send', exact: true })
   const sendBox = await getAndSend.boundingBox()
   const choicesBox = await sheet.getByRole('group', { name: 'Book choices' }).boundingBox()
   expect(Math.abs(sendBox.width - choicesBox.width) < 2, 'demo Get & Send must fill the primary mobile row')
@@ -173,8 +179,8 @@ export default async function demo(page, { base }) {
   pending = false
   sendWhenReady = false
   await page.goto(`${base}/library/77`, { waitUntil: 'networkidle' })
-  await page.getByRole('button', { name: 'Get for my shelf', exact: true }).waitFor()
-  await page.getByRole('button', { name: 'Get & Send to Kindle', exact: true }).click()
+  await page.getByRole('button', { name: 'Add to my shelf', exact: true }).waitFor()
+  await page.getByRole('button', { name: 'Simulate Get & Send', exact: true }).click()
   await page.waitForURL(`${base}/activity`)
   expect(sendWhenReady === true, 'full book details must also support Get & Send')
   expect(realActions.length === 0, 'demo must not contact real acquisition or delivery endpoints')

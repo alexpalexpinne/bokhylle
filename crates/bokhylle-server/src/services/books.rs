@@ -193,7 +193,7 @@ pub async fn get(
     book.shared_in_household = access.shared_in_household;
     book.browser_file_id = sqlx::query_scalar(
         "SELECT p.book_file_id FROM browser_reading_positions p
-         JOIN book_files f ON f.id = p.book_file_id AND f.sha256 = p.sha256
+         JOIN available_book_files f ON f.id = p.book_file_id AND f.sha256 = p.sha256
          JOIN editions e ON e.id = f.edition_id
          WHERE p.user_id = ? AND e.book_id = ? AND f.format IN ('epub', 'pdf', 'cbz')
          ORDER BY p.updated_at DESC, p.revision DESC LIMIT 1",

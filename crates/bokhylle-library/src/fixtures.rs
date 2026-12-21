@@ -163,13 +163,13 @@ fn epub_bytes(book: &FixtureBook) -> Vec<u8> {
         parts.push_str(&format!("    <dc:date>{}-01-01</dc:date>\n", book.year));
         if let Some(series) = &book.series {
             parts.push_str(&format!(
-                "    <meta property=\"belongs-to-collection\">{}</meta>\n",
+                "    <meta id=\"series\" property=\"belongs-to-collection\">{}</meta>\n    <meta refines=\"#series\" property=\"collection-type\">series</meta>\n",
                 escape_xml(series)
             ));
         }
         if let Some(number) = &book.series_number {
             parts.push_str(&format!(
-                "    <meta property=\"group-position\">{number}</meta>\n"
+                "    <meta refines=\"#series\" property=\"group-position\">{number}</meta>\n"
             ));
         }
         parts

@@ -12,7 +12,7 @@ use crate::error::AppError;
 
 // A book contributes its strongest deliberate signal once. Repeated deliveries
 // and acquisition retries must not manufacture additional preference.
-const SIGNALS: &str = ", signals AS (
+const SIGNALS: &str = "signals AS (
     SELECT ub.book_id, CASE WHEN ub.preference = 'liked' THEN 5
         WHEN ub.source IN ('requested', 'book_request') THEN 3
         WHEN ub.source IN ('manual', 'agent', 'sent') THEN 1 ELSE 0 END AS weight
@@ -50,6 +50,12 @@ pub(crate) struct Taste {
     pub authors: Vec<Seed>,
 }
 
+// subject_concepts is a recursive view. Evaluating it inside a correlated
+// filter for every candidate dominates a shelf query even on small libraries.
+// Keep the alias map local to one statement so feedback takes effect at once.
+pub(crate) const TOPIC_MAP: &str =
+    "topic_map AS MATERIALIZED (SELECT normalized_name, concept FROM subject_concepts)";
+
 /// Accumulated, profile-scoped taste shared by local rails and Spotlight.
 pub(crate) async fn taste(pool: &SqlitePool, user_id: i64) -> Result<Taste, AppError> {
     let informative = super::subjects::informative_sql("s.normalized_name");
@@ -57,17 +63,17 @@ pub(crate) async fn taste(pool: &SqlitePool, user_id: i64) -> Result<Taste, AppE
         "{signal_visibility}",
         &crate::services::sharing::predicate("signals.book_id", user_id),
     );
-    let sql = format!("WITH viewer(id) AS (SELECT ?) {signals}, topic_books AS (
+    let sql = format!("WITH viewer(id) AS (SELECT ?), {TOPIC_MAP}, {signals}, topic_books AS (
         SELECT DISTINCT t.book_id, t.weight, c.concept
         FROM taste_books t JOIN book_subjects bs ON bs.book_id = t.book_id
         JOIN subjects s ON s.id = bs.subject_id
-        JOIN subject_concepts c ON c.normalized_name = s.normalized_name
+        JOIN topic_map c ON c.normalized_name = s.normalized_name
         WHERE {informative} AND NOT EXISTS (SELECT 1 FROM user_subject_prefs h
-            JOIN subject_concepts hc ON hc.normalized_name = h.normalized_name
+            JOIN topic_map hc ON hc.normalized_name = h.normalized_name
             WHERE h.user_id = (SELECT id FROM viewer) AND h.hidden = 1 AND hc.concept = c.concept)
     ), topic_weights AS (SELECT concept, SUM(weight) AS weight FROM topic_books GROUP BY concept)
     SELECT MIN(s.id), COALESCE(MIN(CASE WHEN s.normalized_name = w.concept THEN s.name END), MIN(s.name)), w.concept, w.weight
-    FROM topic_weights w JOIN subject_concepts c ON c.concept = w.concept
+    FROM topic_weights w JOIN topic_map c ON c.concept = w.concept
     JOIN subjects s ON s.normalized_name = c.normalized_name GROUP BY w.concept");
     let rows: Vec<(i64, String, String, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(user_id)
@@ -130,7 +136,7 @@ pub(crate) async fn taste(pool: &SqlitePool, user_id: i64) -> Result<Taste, AppE
     });
 
     let sql = format!(
-        "WITH viewer(id) AS (SELECT ?) {signals}
+        "WITH viewer(id) AS (SELECT ?), {signals}
         SELECT a.id, a.name, SUM(t.weight) FROM taste_books t
         JOIN book_authors ba ON ba.book_id = t.book_id JOIN authors a ON a.id = ba.author_id
         GROUP BY a.id"
@@ -212,23 +218,23 @@ pub(crate) fn language_matches(
 // Every caller provides preferred(language), including the empty preference set.
 pub(crate) const LANGUAGE_FILTER: &str = "AND (
     NOT EXISTS (SELECT 1 FROM preferred)
-    OR EXISTS (SELECT 1 FROM book_files f JOIN editions e ON e.id = f.edition_id
+    OR EXISTS (SELECT 1 FROM available_book_files f JOIN editions e ON e.id = f.edition_id
         JOIN preferred p ON p.language = lower(e.language) WHERE e.book_id = b.id)
-    OR (NOT EXISTS (SELECT 1 FROM book_files f JOIN editions e ON e.id = f.edition_id WHERE e.book_id = b.id)
+    OR (NOT EXISTS (SELECT 1 FROM available_book_files f JOIN editions e ON e.id = f.edition_id WHERE e.book_id = b.id)
         AND EXISTS (SELECT 1 FROM book_available_languages l JOIN preferred p ON p.language = lower(l.language) WHERE l.book_id = b.id))
-    OR (NOT EXISTS (SELECT 1 FROM book_files f JOIN editions e ON e.id = f.edition_id WHERE e.book_id = b.id)
+    OR (NOT EXISTS (SELECT 1 FROM available_book_files f JOIN editions e ON e.id = f.edition_id WHERE e.book_id = b.id)
         AND NOT EXISTS (SELECT 1 FROM book_available_languages WHERE book_id = b.id)
         AND (b.language IS NULL OR EXISTS (SELECT 1 FROM preferred p WHERE p.language = lower(b.language))))
-    OR (EXISTS (SELECT 1 FROM book_files f JOIN editions e ON e.id = f.edition_id WHERE e.book_id = b.id)
-        AND NOT EXISTS (SELECT 1 FROM book_files f JOIN editions e ON e.id = f.edition_id
+    OR (EXISTS (SELECT 1 FROM available_book_files f JOIN editions e ON e.id = f.edition_id WHERE e.book_id = b.id)
+        AND NOT EXISTS (SELECT 1 FROM available_book_files f JOIN editions e ON e.id = f.edition_id
             WHERE e.book_id = b.id AND e.language IS NOT NULL))
 )";
 
-pub(crate) const TASTE_CTES: &str = ", taste_subjects AS (
+pub(crate) const TASTE_CTES: &str = ", taste_subjects AS MATERIALIZED (
     SELECT s.id, c.concept, MAX(CAST(json_extract(value, '$.weight') AS INTEGER)) AS weight
-    FROM json_each(?) JOIN subject_concepts c ON c.concept = json_extract(value, '$.concept')
+    FROM json_each(?) JOIN topic_map c ON c.concept = json_extract(value, '$.concept')
     JOIN subjects s ON s.normalized_name = c.normalized_name GROUP BY s.id
-), taste_authors AS (
+), taste_authors AS MATERIALIZED (
     SELECT CAST(json_extract(value, '$.id') AS INTEGER) AS id,
            CAST(json_extract(value, '$.weight') AS INTEGER) AS weight FROM json_each(?)
 )";
@@ -306,7 +312,7 @@ pub(crate) async fn catalogue_exclusions(
     let sql = format!("WITH viewer(id) AS (SELECT ?)
         SELECT b.id, b.title, COALESCE((SELECT group_concat(a.name, ', ') FROM book_authors ba
             JOIN authors a ON a.id = ba.author_id WHERE ba.book_id = b.id), '')
-        FROM books b WHERE ({owned} AND EXISTS (SELECT 1 FROM editions e JOIN book_files f ON f.edition_id = e.id WHERE e.book_id = b.id))
+        FROM books b WHERE ({owned} AND EXISTS (SELECT 1 FROM editions e JOIN available_book_files f ON f.edition_id = e.id WHERE e.book_id = b.id))
         OR EXISTS (SELECT 1 FROM user_books ub WHERE ub.user_id = (SELECT id FROM viewer)
             AND ub.book_id = b.id AND (ub.on_shelf = 1 OR ub.preference IN ('liked', 'not_for_me')))");
     let rows: Vec<(i64, String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
@@ -355,29 +361,26 @@ pub(crate) const EXCLUSIONS: &str = "
     AND NOT EXISTS (
         SELECT 1 FROM book_subjects excluded_subject
         JOIN subjects s ON s.id = excluded_subject.subject_id
-        JOIN subject_concepts topic ON topic.normalized_name = s.normalized_name
-        JOIN subject_concepts alias ON alias.concept = topic.concept
+        JOIN topic_map topic ON topic.normalized_name = s.normalized_name
+        JOIN topic_map alias ON alias.concept = topic.concept
         JOIN user_subject_prefs hidden ON hidden.normalized_name = alias.normalized_name
         WHERE excluded_subject.book_id = b.id
           AND hidden.user_id = (SELECT id FROM viewer) AND hidden.hidden = 1
     )";
 
+// Compute the viewer's eligible subject IDs once. This reuses the signals
+// and visibility checks used for taste scores, including unscored topics
+// that still count for eligibility. Explicit interests remain independent.
 pub(crate) fn personal() -> String {
-    PERSONAL
-        .replace(
-            "{informative_subject}",
-            &super::subjects::informative_sql("seed_topic.normalized_name"),
-        )
-        .replace(
-            "{visible_seed}",
-            &crate::services::sharing::predicate_with_viewer(
-                "seed_subject.book_id",
-                "(SELECT id FROM viewer)",
-            ),
-        )
-}
-
-const PERSONAL: &str = "
+    let informative = super::subjects::informative_sql("s.normalized_name");
+    let signals = SIGNALS.replace(
+        "{signal_visibility}",
+        &crate::services::sharing::predicate_with_viewer(
+            "signals.book_id",
+            "(SELECT id FROM viewer)",
+        ),
+    );
+    format!("
     AND (
         EXISTS (
             SELECT 1 FROM user_books own
@@ -389,57 +392,23 @@ const PERSONAL: &str = "
             WHERE ba.book_id = b.id AND followed.user_id = (SELECT id FROM viewer)
         )
         OR EXISTS (
-            SELECT 1 FROM book_subjects candidate_subject JOIN subjects s ON s.id = candidate_subject.subject_id
-            JOIN subject_concepts topic ON topic.normalized_name = s.normalized_name
-            JOIN subject_concepts alias ON alias.concept = topic.concept
-            JOIN user_subject_interests interest ON interest.normalized_name = alias.normalized_name
-            WHERE candidate_subject.book_id = b.id AND interest.user_id = (SELECT id FROM viewer)
+            SELECT 1 FROM book_subjects candidate
+            WHERE candidate.book_id = b.id AND candidate.subject_id IN (
+                WITH {signals}
+                SELECT matched.id FROM subjects matched
+                JOIN topic_map c ON c.normalized_name = matched.normalized_name
+                WHERE c.concept IN (
+                    SELECT topic.concept FROM user_subject_interests i
+                    JOIN topic_map topic ON topic.normalized_name = i.normalized_name
+                    WHERE i.user_id = (SELECT id FROM viewer)
+                    UNION
+                    SELECT topic.concept FROM taste_books t
+                    JOIN book_subjects bs ON bs.book_id = t.book_id
+                    JOIN subjects s ON s.id = bs.subject_id
+                    JOIN topic_map topic ON topic.normalized_name = s.normalized_name
+                    WHERE {informative}
+                )
+            )
         )
-        OR EXISTS (
-            SELECT 1 FROM book_subjects candidate_subject
-            JOIN subjects candidate_topic ON candidate_topic.id = candidate_subject.subject_id
-            JOIN subject_concepts candidate_concept ON candidate_concept.normalized_name = candidate_topic.normalized_name
-            JOIN subject_concepts seed_concept ON seed_concept.concept = candidate_concept.concept
-            JOIN subjects matched_topic ON matched_topic.normalized_name = seed_concept.normalized_name
-            JOIN book_subjects seed_subject ON seed_subject.subject_id = matched_topic.id
-            JOIN subjects seed_topic ON seed_topic.id = seed_subject.subject_id
-            JOIN user_books seed ON seed.book_id = seed_subject.book_id
-            WHERE candidate_subject.book_id = b.id AND seed.user_id = (SELECT id FROM viewer)
-              AND {informative_subject} AND {visible_seed}
-              AND (seed.preference IS NULL OR seed.preference = 'liked')
-              AND (seed.preference = 'liked' OR (seed.on_shelf = 1
-                   AND seed.source IN ('manual', 'requested', 'sent', 'agent', 'book_request')))
-        )
-        OR EXISTS (
-            SELECT 1 FROM book_subjects candidate_subject
-            JOIN subjects candidate_topic ON candidate_topic.id = candidate_subject.subject_id
-            JOIN subject_concepts candidate_concept ON candidate_concept.normalized_name = candidate_topic.normalized_name
-            JOIN subject_concepts seed_concept ON seed_concept.concept = candidate_concept.concept
-            JOIN subjects matched_topic ON matched_topic.normalized_name = seed_concept.normalized_name
-            JOIN book_subjects seed_subject ON seed_subject.subject_id = matched_topic.id
-            JOIN subjects seed_topic ON seed_topic.id = seed_subject.subject_id
-            JOIN acquisitions acquisition ON acquisition.book_id = seed_subject.book_id
-            JOIN acquisition_requests request ON request.acquisition_id = acquisition.id
-            WHERE candidate_subject.book_id = b.id AND request.user_id = (SELECT id FROM viewer)
-              AND {informative_subject} AND {visible_seed}
-              AND NOT EXISTS (SELECT 1 FROM user_books rejected
-                  WHERE rejected.user_id = request.user_id AND rejected.book_id = acquisition.book_id
-                    AND rejected.preference = 'not_for_me')
-        )
-        OR EXISTS (
-            SELECT 1 FROM book_subjects candidate_subject
-            JOIN subjects candidate_topic ON candidate_topic.id = candidate_subject.subject_id
-            JOIN subject_concepts candidate_concept ON candidate_concept.normalized_name = candidate_topic.normalized_name
-            JOIN subject_concepts seed_concept ON seed_concept.concept = candidate_concept.concept
-            JOIN subjects matched_topic ON matched_topic.normalized_name = seed_concept.normalized_name
-            JOIN book_subjects seed_subject ON seed_subject.subject_id = matched_topic.id
-            JOIN subjects seed_topic ON seed_topic.id = seed_subject.subject_id
-            JOIN deliveries delivery ON delivery.book_id = seed_subject.book_id
-            WHERE candidate_subject.book_id = b.id AND delivery.user_id = (SELECT id FROM viewer)
-              AND {informative_subject} AND {visible_seed}
-              AND delivery.status = 'SENT'
-              AND NOT EXISTS (SELECT 1 FROM user_books rejected
-                  WHERE rejected.user_id = delivery.user_id AND rejected.book_id = delivery.book_id
-                    AND rejected.preference = 'not_for_me')
-        )
-    )";
+    )")
+}

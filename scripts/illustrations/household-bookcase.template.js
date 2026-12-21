@@ -11,11 +11,15 @@ const books = [
 ]
 const readers = {
   mira: { name: 'Mira', available: ['atlas', 'garden', 'lantern', 'mira-private'], shelf: ['atlas', 'mira-private'],
-    summary: 'Mira can browse three shared books and her private book. She keeps two on her personal shelf.' },
+    summary: 'Mira sees three shared books and her own private book. Two of them are on her personal shelf.' },
   oskar: { name: 'Oskar', available: ['atlas', 'garden', 'lantern', 'oskar-private'], shelf: ['garden', 'oskar-private'],
-    summary: 'Oskar can browse three shared books and his private book. He keeps two on his own personal shelf.' },
+    summary: 'Oskar sees the same three shared books and his own private book, but not Mira’s. Two of them are on his personal shelf.' },
   nora: { name: 'Nora', available: ['atlas', 'garden'], shelf: ['atlas', 'garden'],
-    summary: 'Nora’s Library shows the two books assigned by an administrator. Other shared books do not appear on her shelf.' },
+    summary: 'Nora’s Library shows only the two books an administrator assigned to her. Other shared books stay out of it.' },
+}
+const icons = {
+  Private: '<path d="M7.5 11V7.5a4.5 4.5 0 0 1 9 0V11"/><path d="M5 11h14v10H5z"/><path d="M12 15v2.5"/>',
+  Shared: '<path d="M12.6 8a3.6 3.6 0 1 1-7.2 0a3.6 3.6 0 1 1 7.2 0"/><path d="M2.5 20.5a6.5 6.5 0 0 1 13 0"/><path d="M15 4.6a3.6 3.6 0 0 1 0 6.8"/><path d="M17.5 14.4a6.5 6.5 0 0 1 4 6.1"/>',
 }
 
 const css = `
@@ -24,10 +28,10 @@ const css = `
 * { box-sizing:border-box; }
 figure { margin:0; }
 .plate { border:1px solid var(--case-line); background:var(--case-paper); }
-.corners { display:flex; align-items:baseline; justify-content:space-between; gap:20px; padding:18px 22px 0; }
-.number { color:var(--case-accent); font-size:11px; font-weight:500; letter-spacing:.12em; white-space:nowrap; }
-h3 { margin:0; font:400 clamp(23px,3vw,32px)/1.15 var(--font-display,Newsreader,Georgia,serif); text-align:right; }
-.intro { margin:14px 22px 22px; max-width:43em; color:var(--case-muted); font-size:14px; line-height:1.6; }
+.head { padding:18px 22px 0; }
+.number { display:block; color:var(--case-accent); font-size:11px; font-weight:500; letter-spacing:.12em; }
+h3 { margin:8px 0 0; font:400 clamp(24px,3vw,32px)/1.15 var(--font-display,Newsreader,Georgia,serif); }
+.intro { margin:10px 0 22px; max-width:43em; color:var(--case-muted); font-size:14px; line-height:1.6; }
 fieldset { margin:0 22px; border:0; padding:0; }
 legend { margin-bottom:10px; color:var(--case-muted); font-size:11px; letter-spacing:.1em; text-transform:uppercase; }
 .choices { display:flex; gap:8px; flex-wrap:wrap; }
@@ -37,8 +41,10 @@ label:hover { background:var(--case-surface); }
 label:has(input:focus-visible) { outline:2px solid var(--case-accent); outline-offset:3px; }
 input { position:absolute; inset:0; width:100%; height:100%; margin:0; opacity:0; cursor:pointer; z-index:1; }
 .role { font-size:11px; color:var(--case-muted); }
-.stage { padding:0 14px; }
-svg { display:block; width:100%; height:auto; }
+.summary { min-height:3.2em; max-width:43em; margin:16px 22px 0; font-size:15px; line-height:1.6; }
+.stage { padding:4px 14px 8px; }
+.summary + .inventory { margin-top:18px; }
+svg { display:block; width:100%; height:auto; max-height:460px; }
 svg path,svg circle { vector-effect:non-scaling-stroke; }
 .iso-fill { fill:var(--case-paper); }
 .iso-shade[data-shade="0"] { fill:color-mix(in srgb,var(--case-ink) 19%,var(--case-paper)); }
@@ -50,51 +56,55 @@ svg path,svg circle { vector-effect:non-scaling-stroke; }
 .iso-line[data-tone="lo"] { stroke:color-mix(in srgb,var(--case-muted) 60%,var(--case-paper)); stroke-width:.5px; }
 .iso-line[data-tone="faint"] { stroke:var(--case-line); stroke-width:.45px; }
 .iso-line[data-tone="hi"] { stroke:var(--case-ink); stroke-width:.8px; }
-.book[data-available="false"] { display:none; }
-.book[data-on-shelf="true"] { --case-muted:var(--case-accent); }
-.book[data-on-shelf="true"] .iso-top { fill:color-mix(in srgb,var(--case-accent) 12%,var(--case-paper)); }
-.book[data-on-shelf="true"] .iso-shade { fill:color-mix(in srgb,var(--case-accent) 24%,var(--case-paper)); }
-.book[data-on-shelf="true"] .iso-line { stroke:var(--case-accent); }
-.reader-screen .iso-top { fill:var(--case-paper); }
-.counts { display:grid; grid-template-columns:1fr 1fr; gap:20px; margin:0 22px 20px; padding-top:16px; border-top:1px solid var(--case-line); }
-.count-label { display:block; color:var(--case-muted); font-size:12px; }
-.count-value { display:block; margin-top:3px; font:400 24px/1.2 var(--font-display,Newsreader,Georgia,serif); }
-.inventory { display:grid; grid-template-columns:1fr 1fr; gap:24px; border-top:1px solid var(--case-line); padding:20px 22px; }
-h4 { margin:0 0 12px; font-size:12px; font-weight:500; }
+.book[data-available="false"], .placard[data-visible="false"], [data-shelf-slot][data-empty="true"] { display:none; }
+/* Chosen books and their cards lead; other available books stay quiet. */
+.book[data-on-shelf="false"] .iso-line[data-tone="hi"] { stroke:var(--case-muted); stroke-width:.65px; }
+.book[data-on-shelf="true"] .iso-top, [data-shelf-slot] .iso-top { fill:color-mix(in srgb,var(--case-accent) 12%,var(--case-paper)); }
+.book[data-on-shelf="true"] .iso-shade, [data-shelf-slot] .iso-shade { fill:color-mix(in srgb,var(--case-accent) 24%,var(--case-paper)); }
+.book[data-on-shelf="true"] .iso-line, [data-shelf-slot] .iso-line { stroke:var(--case-accent); }
+.glyph path { fill:none; stroke:var(--case-ink); stroke-width:1.15px; stroke-linecap:round; stroke-linejoin:round; }
+.inventory { display:grid; grid-template-columns:1fr 1fr; gap:24px; margin-top:4px; border-top:1px solid var(--case-line); padding:20px 22px; }
+h4 { display:flex; flex-wrap:wrap; align-items:baseline; gap:2px 10px; margin:0 0 12px; font-size:13px; font-weight:500; }
+.count { color:var(--case-muted); font-weight:400; }
 ul { list-style:none; margin:0; padding:0; }
-li { display:flex; justify-content:space-between; flex-wrap:wrap; gap:2px 10px; padding:4px 0; font-size:12px; line-height:1.5; }
-.sharing { color:var(--case-muted); font-size:11px; }
-.summary { min-height:3.2em; margin:16px 0 0; font-size:14px; line-height:1.6; }
-.caption { margin:10px 0 0; color:var(--case-muted); font-size:12px; line-height:1.7; }
-@media(max-width:460px) { .corners { padding:16px 14px 0; gap:12px; } h3 { font-size:24px; } .intro { margin:14px; font-size:13px; } fieldset { margin:0 14px; } label { flex:1; padding:8px 10px; gap:5px; } .role { font-size:10px; } .stage { padding:4px 0; } .counts { margin:0 14px 16px; gap:12px; } .count-value { font-size:21px; } .inventory { padding:16px 14px; gap:15px; } .summary { min-height:4.8em; } }
+li { display:flex; align-items:baseline; flex-wrap:wrap; gap:2px 10px; padding:4px 0; font-size:13px; line-height:1.5; }
+.sharing { display:inline-flex; align-items:center; gap:4px; color:var(--case-muted); font-size:11px; }
+.sharing svg { width:13px; height:13px; max-height:none; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
+.sharing svg path { vector-effect:none; }
+.caption { max-width:62ch; margin:14px 0 0; color:var(--case-muted); font-size:13px; line-height:1.65; }
+@media(max-width:460px) { .head { padding:16px 14px 0; } h3 { font-size:24px; } .intro { margin-bottom:16px; font-size:13px; } fieldset { margin:0 14px; } label { flex:1; padding:8px 10px; gap:5px; } .role { font-size:10px; } .summary { min-height:4.8em; margin:14px 14px 0; font-size:14px; } .stage { padding:4px 0; } .inventory { grid-template-columns:1fr; padding:16px 14px; gap:20px; } }
 @media(prefers-reduced-motion:reduce) { *,*::before,*::after { animation:none!important; transition:none!important; scroll-behavior:auto!important; } }
 `
 
 export function mountBookcase(host) {
   const root = host.shadowRoot ?? host.attachShadow({ mode: 'open' })
+  // The website shows the controls and lists alone; Help keeps the drawing.
+  const drawn = host.dataset.drawing !== 'false'
+  const lead = drawn
+    ? 'In the drawing, the card drawer is a personal shelf: each card points to a book in the household bookcase.'
+    : 'A personal shelf points to books in the household library.'
   root.innerHTML = `<style>${css}</style>
-    <figure aria-label="Example household bookcase">
+    <figure aria-label="${drawn ? 'Example household bookcase' : 'Example household'}">
       <div class="plate iso-plate">
-        <div class="corners"><span class="number">FIG. 01</span><h3>A shelf for each reader.</h3></div>
-        <p class="intro">Explore this fictional household. Choose a reader to see their Library and personal shelf.</p>
+        <div class="head">
+          <span class="number">FIG. 01</span>
+          <h3>A shelf for each reader.</h3>
+          <p class="intro">Explore this fictional household. Choose a reader to see their Library and personal shelf.</p>
+        </div>
         <fieldset><legend>Example reader</legend><div class="choices">
           <label><input type="radio" name="reader" value="mira" checked><span>Mira</span><span class="role">Adult</span></label>
           <label><input type="radio" name="reader" value="oskar"><span>Oskar</span><span class="role">Adult</span></label>
           <label><input type="radio" name="reader" value="nora"><span>Nora</span><span class="role">Child</span></label>
         </div></fieldset>
-        <div class="stage">${drawing}</div>
-        <div class="counts">
-          <div><span class="count-label" data-library-label></span><span class="count-value" data-library-count></span></div>
-          <div><span class="count-label" data-shelf-label></span><span class="count-value" data-shelf-count></span></div>
-        </div>
+        <p class="summary" role="status" data-summary></p>
+        ${drawn ? `<div class="stage">${drawing}</div>` : ''}
         <div class="inventory">
-          <section><h4>Available books</h4><ul data-library-list></ul></section>
-          <section><h4>Example personal shelf</h4><ul data-shelf-list></ul></section>
+          <section><h4><span data-library-label></span><span class="count" data-library-count></span></h4><ul data-library-list></ul></section>
+          <section><h4><span data-shelf-label></span><span class="count" data-shelf-count></span></h4><ul data-shelf-list></ul></section>
         </div>
       </div>
       <figcaption>
-        <p class="summary" role="status" data-summary></p>
-        <p class="caption">A personal shelf is a reading list; adding a shared book does not copy the file or give you ownership or sharing controls. Shelves, likes, and reading progress stay private. Administrators choose children’s books, including any private titles assigned to them. Read in Bokhylle or send a file to your reader.</p>
+        <p class="caption">${lead} Adding a shared book to your shelf does not copy the file or give you ownership or sharing controls. Shelves, likes, and reading progress stay private. Administrators choose children’s books, including any private titles assigned to them.</p>
       </figcaption>
     </figure>`
   const find = (selector) => root.querySelector(selector)
@@ -108,6 +118,7 @@ export function mountBookcase(host) {
   })
   observer.observe(host)
 
+  const count = (length) => `${length} ${length === 1 ? 'book' : 'books'}`
   const render = (key, animate = false) => {
     const reader = readers[key]
     host.dataset.reader = key
@@ -115,31 +126,33 @@ export function mountBookcase(host) {
       node.dataset.available = String(reader.available.includes(node.dataset.book))
       node.dataset.onShelf = String(reader.shelf.includes(node.dataset.book))
     })
+    root.querySelectorAll('[data-placard]').forEach((node) => {
+      node.dataset.visible = String(!node.dataset.owner || node.dataset.owner === key)
+    })
     root.querySelectorAll('[data-shelf-slot]').forEach((slot, index) => {
       const book = reader.shelf[index]
-      const clone = find(`[data-book="${book}"]`).cloneNode(true)
-      clone.removeAttribute('data-book')
-      clone.dataset.shelfBook = book
-      clone.dataset.available = 'true'
-      clone.dataset.onShelf = 'true'
-      clone.setAttribute('transform', offsets[book][index])
-      slot.replaceChildren(clone)
+      slot.dataset.empty = String(!book)
+      if (book) slot.dataset.shelfBook = book
+      else delete slot.dataset.shelfBook
     })
     find('[data-library-label]').textContent = `In ${reader.name}’s Library`
-    find('[data-library-count]').textContent = `${reader.available.length} available books`
+    find('[data-library-count]').textContent = count(reader.available.length)
     find('[data-shelf-label]').textContent = `On ${reader.name}’s shelf`
-    find('[data-shelf-count]').textContent = `${reader.shelf.length} chosen books`
+    find('[data-shelf-count]').textContent = count(reader.shelf.length)
     const list = (keys, sharing) => keys.map((key) => {
       const book = books.find((book) => book.key === key)
-      return `<li><span>${book.title}</span>${sharing ? `<span class="sharing">${book.sharing}</span>` : ''}</li>`
+      const marker = sharing ? `<span class="sharing"><svg viewBox="0 0 24 24" aria-hidden="true">${icons[book.sharing]}</svg>${book.sharing}</span>` : ''
+      return `<li><span>${book.title}</span>${marker}</li>`
     }).join('')
     find('[data-library-list]').innerHTML = list(reader.available, true)
     find('[data-shelf-list]').innerHTML = list(reader.shelf, false)
     find('[data-summary]').textContent = reader.summary
-    find('svg').setAttribute('aria-label', `${reader.name}’s view: ${reader.available.length} available books in the bookcase, ${reader.shelf.length} books on a separate personal shelf tray, and a reading device.`)
+    const owned = reader.available.filter((key) => books.find((book) => book.key === key).sharing === 'Private').length
+    const privately = owned ? ` and ${owned} private` : ''
+    find('.stage > svg')?.setAttribute('aria-label', `${reader.name}’s view: ${count(reader.available.length)} in the household bookcase, ${reader.available.length - owned} shared${privately}. ${reader.name}’s personal shelf is a separate card drawer with ${reader.shelf.length} cards pointing to books in the bookcase.`)
     stop()
     if (animate && visible && !still.matches) {
-      animations = [...root.querySelectorAll('[data-shelf-slot]')].map((slot) => slot.animate(
+      animations = [...root.querySelectorAll('[data-shelf-slot], .placard[data-visible="true"][data-owner]')].map((node) => node.animate(
         [{ opacity: .35 }, { opacity: 1 }], { duration: 220, easing: 'ease-out' },
       ))
     }

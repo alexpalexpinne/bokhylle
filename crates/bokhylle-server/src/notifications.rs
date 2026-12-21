@@ -12,6 +12,7 @@ pub struct Notification {
     pub body: Option<String>,
     pub acquisition_id: Option<String>,
     pub book_id: Option<i64>,
+    pub request_id: Option<i64>,
     pub read: bool,
     pub created_at: i64,
 }
@@ -52,7 +53,7 @@ pub async fn create(
 
 /// Emails are opt-in per user and best-effort: failures never affect the
 /// in-app notification that triggered them.
-async fn send_email(
+pub(crate) async fn send_email(
     pool: &SqlitePool,
     user_id: i64,
     kind: &str,
@@ -91,6 +92,56 @@ async fn send_email(
     text.push_str("\n\nOpen Bokhylle to see the details.");
 
     crate::delivery::send_plain(&settings, address, title, &text).await
+}
+
+/// Only alert the paired adult in the demo. A decision that won the race
+/// before this insert should never result in a new instruction to decide.
+pub(crate) async fn pending_request(
+    pool: &SqlitePool,
+    id: i64,
+    demo_adult: Option<i64>,
+) -> Result<(), AppError> {
+    sqlx::query(
+        "INSERT INTO notifications (user_id, kind, title, book_id, request_id)
+         SELECT adult.id, 'request', coalesce(asker.display_name, asker.username) || ' requested ' || b.title, b.id, r.id
+         FROM book_requests r JOIN books b ON b.id = r.book_id
+         JOIN users asker ON asker.id = r.user_id
+         JOIN users adult ON adult.profile_type = 'adult' AND adult.disabled = 0 AND adult.id != r.user_id
+         WHERE r.id = ? AND r.status = 'requested'
+           AND ((? IS NULL AND adult.role = 'admin') OR adult.id = ?)"
+    )
+    .bind(id).bind(demo_adult).bind(demo_adult).execute(pool).await?;
+    Ok(())
+}
+
+pub(crate) enum Decision {
+    OnShelf,
+    Acquiring,
+    Declined,
+}
+
+pub(crate) async fn resolve_request(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    id: i64,
+    decision: Decision,
+) -> Result<(), AppError> {
+    let status = match decision {
+        Decision::OnShelf => "shelf",
+        Decision::Acquiring => "acquiring",
+        Decision::Declined => "declined",
+    };
+    sqlx::query(
+        "UPDATE notifications SET read = 1, body = NULL,
+          title = (SELECT CASE ?
+             WHEN 'shelf' THEN b.title || ' was added to ' || coalesce(u.display_name, u.username) || '’s shelf.'
+             WHEN 'acquiring' THEN 'Approved for acquisition · ' || b.title
+             ELSE 'Request declined · ' || b.title END
+            FROM book_requests r JOIN books b ON b.id = r.book_id JOIN users u ON u.id = r.user_id
+            WHERE r.id = notifications.request_id)
+         WHERE request_id = ? AND kind = 'request'"
+    )
+    .bind(status).bind(id).execute(&mut **tx).await?;
+    Ok(())
 }
 
 pub async fn create_for_book(
@@ -168,7 +219,7 @@ pub async fn list(
     child: bool,
 ) -> Result<Vec<Notification>, AppError> {
     let notifications: Vec<Notification> = sqlx::query_as(
-        "SELECT id, kind, title, body, acquisition_id, book_id, read, created_at
+        "SELECT id, kind, title, body, acquisition_id, book_id, request_id, read, created_at
          FROM notifications
          WHERE user_id = ?
            AND (? = 0 OR book_id IS NULL OR book_id IN (

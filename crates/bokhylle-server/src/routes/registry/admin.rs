@@ -110,6 +110,15 @@ pub(super) fn router() -> ApiRouter<AppState> {
             aide::axum::routing::get(routes::admin::integrity),
         )
         .api_route(
+            "/api/admin/library-health/series",
+            aide::axum::routing::get(routes::admin::preview_series)
+                .post(routes::admin::repair_series),
+        )
+        .api_route(
+            "/api/admin/library-health/files/{file_id}",
+            aide::axum::routing::post(routes::admin::resolve_file),
+        )
+        .api_route(
             "/api/admin/library-health",
             aide::axum::routing::get(routes::admin::library_health),
         )

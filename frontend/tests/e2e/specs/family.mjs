@@ -761,7 +761,13 @@ export default async function family(page, { base }) {
     }),
   )
   await page.goto(`${base}/library`, { waitUntil: 'networkidle' })
-  await page.getByRole('button', { name: 'Child' }).click()
+  await page.getByRole('heading', { name: 'Your shelf', exact: true }).getByRole('button').click()
+  const shelfResponse = page.waitForResponse((res) => {
+    const url = new URL(res.url())
+    return url.pathname === '/api/books' && url.searchParams.get('user') === '2' && res.ok()
+  })
+  await page.getByRole('dialog', { name: 'Choose a shelf' }).getByRole('button', { name: 'Child', exact: true }).click()
+  await shelfResponse
   await page.getByText('Child Shelf Book').first().waitFor({ timeout: 8000 })
   expect(
     scopedUser === '2',

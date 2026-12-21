@@ -12,7 +12,7 @@ use crate::AppState;
 use crate::auth::{AuthUser, User};
 use crate::discovery::{self, SearchKind};
 use crate::error::AppError;
-use crate::library::relevance::{self, CatalogueExclusions, Seed, Taste};
+use crate::library::relevance::{self, CatalogueExclusions, Seed, TOPIC_MAP, Taste};
 use crate::services::recommendations as engine;
 
 pub const SOURCES_KEY: &str = "home.spotlight_sources";
@@ -116,10 +116,10 @@ type SpotlightRow = (
 // edition languages. Never use a work's arbitrary primary language to
 // describe a downloaded file.
 const LOCAL_LANGUAGES_SQL: &str = "CASE WHEN EXISTS (
-    SELECT 1 FROM book_files f JOIN editions e ON e.id = f.edition_id WHERE e.book_id = b.id
+    SELECT 1 FROM available_book_files f JOIN editions e ON e.id = f.edition_id WHERE e.book_id = b.id
 ) THEN COALESCE((
     SELECT group_concat(DISTINCT e.language)
-    FROM editions e JOIN book_files f ON f.edition_id = e.id WHERE e.book_id = b.id
+    FROM editions e JOIN available_book_files f ON f.edition_id = e.id WHERE e.book_id = b.id
 ), '') ELSE COALESCE((
     SELECT group_concat(language) FROM book_available_languages WHERE book_id = b.id
 ), '') END";
@@ -697,15 +697,15 @@ pub(crate) async fn selection(
     let personal = relevance::personal();
     let shelf_rows: Vec<SpotlightRow> = if shelf_enabled {
         sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "WITH viewer(id) AS (SELECT ?), preferred(language) AS (SELECT lower(value) FROM json_each(?)) {taste_ctes}
+            "WITH viewer(id) AS (SELECT ?), preferred(language) AS (SELECT lower(value) FROM json_each(?)), {TOPIC_MAP} {taste_ctes}
              SELECT b.id, b.title,
                     COALESCE((SELECT group_concat(a.name, ', ')
                               FROM book_authors ba JOIN authors a ON a.id = ba.author_id
                               WHERE ba.book_id = b.id), ''),
                     CASE WHEN EXISTS (
-                        SELECT 1 FROM book_files f JOIN editions e ON e.id = f.edition_id WHERE e.book_id = b.id
+                        SELECT 1 FROM available_book_files f JOIN editions e ON e.id = f.edition_id WHERE e.book_id = b.id
                     ) THEN (
-                        SELECT e.language FROM book_files f JOIN editions e ON e.id = f.edition_id
+                        SELECT e.language FROM available_book_files f JOIN editions e ON e.id = f.edition_id
                         WHERE e.book_id = b.id AND e.language IS NOT NULL ORDER BY f.id LIMIT 1
                     ) ELSE CASE WHEN EXISTS (
                         SELECT 1 FROM book_available_languages WHERE book_id = b.id
@@ -747,15 +747,15 @@ pub(crate) async fn selection(
 
     let household_rows: Vec<SpotlightRow> = if household_enabled {
         sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "WITH viewer(id) AS (SELECT ?), preferred(language) AS (SELECT lower(value) FROM json_each(?)) {taste_ctes}
+            "WITH viewer(id) AS (SELECT ?), preferred(language) AS (SELECT lower(value) FROM json_each(?)), {TOPIC_MAP} {taste_ctes}
              SELECT b.id, b.title,
                     COALESCE((SELECT group_concat(a.name, ', ')
                               FROM book_authors ba JOIN authors a ON a.id = ba.author_id
                               WHERE ba.book_id = b.id), ''),
                     CASE WHEN EXISTS (
-                        SELECT 1 FROM book_files f JOIN editions e ON e.id = f.edition_id WHERE e.book_id = b.id
+                        SELECT 1 FROM available_book_files f JOIN editions e ON e.id = f.edition_id WHERE e.book_id = b.id
                     ) THEN (
-                        SELECT e.language FROM book_files f JOIN editions e ON e.id = f.edition_id
+                        SELECT e.language FROM available_book_files f JOIN editions e ON e.id = f.edition_id
                         WHERE e.book_id = b.id AND e.language IS NOT NULL ORDER BY f.id LIMIT 1
                     ) ELSE CASE WHEN EXISTS (
                         SELECT 1 FROM book_available_languages WHERE book_id = b.id
@@ -775,7 +775,7 @@ pub(crate) async fn selection(
                     {LOCAL_LANGUAGES_SQL}, {affinity}, COALESCE(CAST(b.series_id AS TEXT), b.series)
              FROM books b
              WHERE b.description IS NOT NULL AND length(trim(b.description)) > 120
-               AND EXISTS (SELECT 1 FROM book_files f
+               AND EXISTS (SELECT 1 FROM available_book_files f
                            JOIN editions e ON e.id = f.edition_id
                            WHERE e.book_id = b.id)
                AND NOT EXISTS (SELECT 1 FROM user_books ub

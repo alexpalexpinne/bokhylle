@@ -134,7 +134,9 @@ impl AcquisitionStatus {
             NoReleaseFound | DownloadFailed => matches!(next, Requested),
             // A failed import can also be inspected again so a person can
             // pick a specific file out of the download.
-            ImportFailed => matches!(next, Requested | Downloaded),
+            // A failed restart may still have a recorded placement. Resume
+            // verification before dropping its source and searching again.
+            ImportFailed => matches!(next, Requested | Downloaded | Importing),
             Ready | Cancelled => false,
         }
     }
@@ -225,7 +227,7 @@ mod tests {
             (NeedsSelection, &[Queued, NoReleaseFound, Cancelled]),
             (NoReleaseFound, &[Requested]),
             (DownloadFailed, &[Requested]),
-            (ImportFailed, &[Requested, Downloaded]),
+            (ImportFailed, &[Requested, Downloaded, Importing]),
             (Cancelled, &[]),
         ];
 

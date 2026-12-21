@@ -32,6 +32,14 @@
 
   /* Motion */
   --ease-smooth: cubic-bezier(0.22, 1, 0.36, 1);
+  /* Placeholders settle gently instead of Tailwind's blink to half opacity. */
+  --animate-pulse: placeholder 2.4s ease-in-out infinite;
+
+  @keyframes placeholder {
+    50% {
+      opacity: 0.78;
+    }
+  }
 
   /* Typography: Newsreader for editorial voice, Plex for catalogue/UI */
   --font-display: "Newsreader Variable", ui-serif, Georgia, serif;
@@ -286,12 +294,12 @@ body {
 }
 
 .app-layout {
-  --app-header-height: calc(5rem + 1px + env(safe-area-inset-top));
+  --app-header-height: calc(81px + env(safe-area-inset-top));
 }
 
 @media (min-width: 640px) {
   .app-layout {
-    --app-header-height: calc(4.5rem + 1px + env(safe-area-inset-top));
+    --app-header-height: calc(73px + env(safe-area-inset-top));
   }
 
   .page-gutters {
@@ -341,7 +349,32 @@ body {
   animation: pop 180ms var(--ease-smooth);
 }
 
+/* The mark's terracotta book straightens into the shelf while Bokhylle opens. */
+@keyframes shelve {
+  0%,
+  18% {
+    transform: rotate(-10deg);
+  }
+  55%,
+  82% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(-10deg);
+  }
+}
+
+.brand-mark-shelving {
+  transform-box: view-box;
+  transform-origin: 484px 260px;
+  animation: shelve 2.4s var(--ease-smooth) infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .brand-mark-shelving {
+    animation: none;
+  }
+
   .pressable {
     transform: none;
     transition-property: background-color, color;

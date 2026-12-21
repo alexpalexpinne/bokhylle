@@ -22,22 +22,25 @@ export default async function householdBookcase(page, { base }) {
   const host = page.locator('[data-bookcase-guide]')
   await host.getByRole('radio', { name: 'Mira Adult' }).waitFor()
   expect(illustrationChunks === 1, 'the guide should load once on first use')
-  await host.getByText('4 available books', { exact: true }).waitFor()
+  await host.locator('[data-library-count]').filter({ hasText: /^4 books$/ }).waitFor()
   expect(await host.getByText('Tides of Ink', { exact: true }).count() === 0, 'another adult’s private title must not appear in Mira’s view')
 
   await host.getByRole('radio', { name: 'Nora Child' }).focus()
   await page.keyboard.press('Space')
-  await host.getByText('2 available books', { exact: true }).waitFor()
+  await host.locator('[data-library-count]').filter({ hasText: /^2 books$/ }).waitFor()
+  expect(await host.locator('[data-placard][data-visible="true"]').count() === 1, 'a child sees only the shared sign, not another reader’s private shelf')
   expect(await host.getByText('The Blue Lantern', { exact: true }).count() === 0, 'unassigned shared books must not appear in the child Library')
   expect(await host.getByText('Where Maps End', { exact: true }).count() === 0, 'private titles must stay out of the example child view')
   expect(await host.locator('[data-library-list] li').count() === 2, 'the child view contains exactly its assigned books')
-  expect(await host.locator('[data-shelf-slot] [data-shelf-book]').count() === 2, 'the drawing and personal shelf list must agree')
+  expect(await host.locator('[data-shelf-slot][data-shelf-book]').count() === 2, 'the drawing and personal shelf list must agree')
 
   await page.keyboard.press('ArrowLeft')
   await host.getByRole('radio', { name: 'Oskar Adult' }).waitFor({ state: 'visible' })
   expect(await host.getByRole('radio', { name: 'Oskar Adult' }).isChecked(), 'native radio arrow keys select the previous reader')
   await host.getByText('Tides of Ink', { exact: true }).first().waitFor()
   expect(await host.getByText('Where Maps End', { exact: true }).count() === 0, 'Oskar cannot see Mira’s private title')
+  expect(await host.locator('[data-placard][data-owner="oskar"]').getAttribute('data-visible') === 'true', 'Oskar’s private shelf is marked in his view')
+  expect(await host.locator('[data-placard][data-owner="mira"]').getAttribute('data-visible') === 'false', 'Mira’s private shelf stays unmarked for Oskar')
 
   await page.emulateMedia({ reducedMotion: 'reduce' })
   for (const theme of ['paper', 'ink']) {
@@ -52,6 +55,8 @@ export default async function householdBookcase(page, { base }) {
   }
 
   await toggle.click()
+  // The details toggle event is dispatched asynchronously after the click.
+  await host.waitFor({ state: 'detached', timeout: 2000 }).catch(() => {})
   expect(await host.count() === 0, 'closing the guide releases its drawing and observers')
   await toggle.click()
   await host.getByRole('radio', { name: 'Mira Adult' }).waitFor()

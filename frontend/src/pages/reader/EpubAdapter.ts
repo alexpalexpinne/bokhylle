@@ -31,6 +31,9 @@ export class EpubAdapter implements ReaderEngine {
   private readonly frameObserver: MutationObserver
   private readonly element: HTMLElement
   private lastNavigation: Promise<unknown> = Promise.resolve()
+  private readonly lifetime = new AbortController()
+  private sizeObserver?: ResizeObserver
+  private layoutOnly = false
   readonly supportsTypography: boolean
   readonly toc: ReaderTocEntry[]
 
@@ -63,7 +66,7 @@ export class EpubAdapter implements ReaderEngine {
     element: HTMLElement,
     bytes: ArrayBuffer,
     initialCfi: string | null,
-    onLocation: (location: ReaderPosition) => void,
+    onLocation: (location: ReaderPosition, layoutOnly?: boolean) => void,
     onKeyDown: (event: KeyboardEvent) => void,
     resolveDirection: (embedded: ReadingDirection | null) => ReadingDirection,
     appearance: ReaderAppearance,
@@ -93,9 +96,13 @@ export class EpubAdapter implements ReaderEngine {
       // Epub.js's type definition omits `gap`; the runtime uses it when
       // calculating columns. A nonzero gap creates a phantom page for short
       // sections whose content fills the available width.
+      // Use measured dimensions so Epub.js doesn't clear its views on a
+      // window resize before it has a first location to display again.
+      const style = getComputedStyle(element)
       const layout = {
-        width: '100%',
-        height: '100%',
+        width: Math.max(1, Math.floor(element.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight))),
+        height: Math.max(1, Math.floor(element.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom))),
+        resizeOnOrientationChange: false,
         spread: 'none',
         gap: 0,
         allowScriptedContent: false,
@@ -103,19 +110,23 @@ export class EpubAdapter implements ReaderEngine {
       rendition = book.renderTo(element, layout)
       await rendition.started
       rendition.direction(direction)
-      rendition.hooks.content.register((contents: Contents) => {
-        contents.document.addEventListener('click', (event) => {
-          if ((event.target as Element | null)?.closest?.('a[href]') && onContentNavigation?.() === false) {
-            event.preventDefault()
-            event.stopPropagation()
-          }
-        }, true)
-      })
       frameObserver = new MutationObserver(() => {
         element.querySelectorAll('iframe').forEach((frame) => { frame.title = 'EPUB book content' })
       })
       frameObserver.observe(element, { childList: true, subtree: true })
       const sections = Math.max(1, (book.spine as Book['spine'] & { spineItems: Section[] }).spineItems.length)
+      const adapter = new EpubAdapter(book, rendition, navigation.toc ?? [], frameObserver, element, supportsTypography)
+      rendition.hooks.content.register((contents: Contents) => {
+        contents.document.addEventListener('click', (event) => {
+          if (!(event.target as Element | null)?.closest?.('a[href]')) return
+          if (onContentNavigation?.() === false) {
+            event.preventDefault()
+            event.stopPropagation()
+          } else {
+            adapter.layoutOnly = false
+          }
+        }, true)
+      })
       rendition.on('relocated', (location: Location) => {
         const start = location.start
         if (!start?.cfi) return
@@ -124,10 +135,9 @@ export class EpubAdapter implements ReaderEngine {
         const percentage = location.atEnd
           ? 1
           : Math.min(1, Math.max(0, (start.index + (page - 1) / total) / sections))
-        onLocation({ type: 'epub', cfi: start.cfi, percentage, atEnd: location.atEnd })
+        onLocation({ type: 'epub', cfi: start.cfi, percentage, atEnd: location.atEnd }, adapter.layoutOnly)
       })
       rendition.on('keydown', onKeyDown)
-      const adapter = new EpubAdapter(book, rendition, navigation.toc ?? [], frameObserver, element, supportsTypography)
       adapter.applyStyles(appearance)
       if (initialCfi) {
         try {
@@ -138,6 +148,8 @@ export class EpubAdapter implements ReaderEngine {
       } else {
         await rendition.display()
       }
+      await adapter.waitForReportedLocation()
+      adapter.observeSize(layout.width, layout.height)
       return adapter
     } catch (error) {
       frameObserver?.disconnect()
@@ -145,6 +157,28 @@ export class EpubAdapter implements ReaderEngine {
       book.destroy()
       throw error
     }
+  }
+
+  private observeSize(width: number, height: number) {
+    // Also respond to side panels, status banners and fullscreen. A reflow
+    // can round a precise passage back to the start of the visible page, so
+    // it only changes the display until the reader navigates intentionally.
+    let change = 0
+    this.sizeObserver = new ResizeObserver(([entry]) => {
+      const nextWidth = Math.floor(entry.contentRect.width)
+      const nextHeight = Math.floor(entry.contentRect.height)
+      const id = ++change
+      if (!nextWidth || !nextHeight || (width === nextWidth && height === nextHeight)) return
+      const resize = () => {
+        if (!this.sizeObserver || id !== change) return
+        width = nextWidth
+        height = nextHeight
+        this.layoutOnly = true
+        this.rendition.resize(width, height)
+      }
+      void this.lastNavigation.then(resize, resize)
+    })
+    this.sizeObserver.observe(this.element)
   }
 
   private applyStyles(appearance: ReaderAppearance) {
@@ -173,16 +207,20 @@ export class EpubAdapter implements ReaderEngine {
   }
 
   private waitForReportedLocation(): Promise<void> {
+    const { signal } = this.lifetime
+    if (signal.aborted) return Promise.resolve()
     return new Promise<void>((resolve, reject) => {
       const timer = window.setTimeout(() => { cleanup(); reject(new Error('EPUB location did not settle')) }, 12000)
       let settleFrame = 0
       let finalFrame = 0
+      const done = () => { cleanup(); resolve() }
       const onRelocated = () => {
+        if (document.hidden) return done()
         window.cancelAnimationFrame(settleFrame)
         window.cancelAnimationFrame(finalFrame)
         // Layout can report more than once. Finish after two quiet frames.
         settleFrame = window.requestAnimationFrame(() => {
-          finalFrame = window.requestAnimationFrame(() => { cleanup(); resolve() })
+          finalFrame = window.requestAnimationFrame(done)
         })
       }
       const cleanup = () => {
@@ -190,13 +228,16 @@ export class EpubAdapter implements ReaderEngine {
         window.cancelAnimationFrame(settleFrame)
         window.cancelAnimationFrame(finalFrame)
         this.rendition.off('relocated', onRelocated)
+        signal.removeEventListener('abort', done)
       }
+      signal.addEventListener('abort', done)
       this.rendition.on('relocated', onRelocated)
       void this.rendition.reportLocation()
     })
   }
 
   private trackNavigation(task: Promise<unknown>) {
+    this.layoutOnly = false
     this.lastNavigation = task.then(() => this.waitForReportedLocation())
     return this.lastNavigation
   }
@@ -286,6 +327,10 @@ export class EpubAdapter implements ReaderEngine {
   }
 
   destroy() {
+    if (this.lifetime.signal.aborted) return
+    this.lifetime.abort()
+    this.sizeObserver?.disconnect()
+    this.sizeObserver = undefined
     this.frameObserver.disconnect()
     this.rendition.destroy()
     this.book.destroy()

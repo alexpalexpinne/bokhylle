@@ -35,6 +35,20 @@ pub(crate) fn predicate_with_viewer(book_column: &str, viewer_id: &str) -> Strin
                            AND EXISTS (SELECT 1 FROM users actor WHERE actor.id = {viewer_id} AND actor.role = 'admin' AND actor.profile_type = 'adult')))))")
 }
 
+/// Reading, including a delivery made for someone else, requires an enabled
+/// profile with access to the book. A child's assignment is an additional
+/// condition even for an unmanaged household book.
+pub(crate) fn reader_predicate(book_column: &str, user_id: i64) -> String {
+    let shared = predicate(book_column, user_id);
+    format!(
+        "{shared} AND EXISTS (
+        SELECT 1 FROM users recipient WHERE recipient.id = {user_id} AND recipient.disabled = 0
+          AND (recipient.profile_type != 'child' OR EXISTS (
+            SELECT 1 FROM user_books assigned WHERE assigned.user_id = recipient.id
+            AND assigned.book_id = {book_column} AND assigned.on_shelf = 1)))"
+    )
+}
+
 /// An author known only through private books must not reveal those books.
 /// Public catalogue identities and the viewer's own follows remain available.
 pub fn author_predicate(author_column: &str, viewer_id: i64) -> String {

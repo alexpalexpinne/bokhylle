@@ -42,11 +42,21 @@ pictures show an initial. Disabled accounts do not appear. Selecting a profile
 still requires its credential; an existing authenticated session opens the app
 directly.
 
+If your session expires, signing in again returns you to the local page you opened, including the library search and filters. The signed-in profile determines which books and shelves you can open. Tabs in the same browser share a session. When you sign out, the other tabs return to sign-in. When you sign in or switch demo profiles, those tabs open the new reader’s Home.
+
 ## Add books
 
-Put EPUB, PDF, or CBZ files under `data/library`, then run **Scan library** in Settings → Library. Scans extract title, author, and other available metadata. The books stay in the mounted library directory; the catalogue and account data live in `data/config/bokhylle.db`. CBZ metadata comes from filenames. After a scan, an administrator can open **Library → Review imports** to check suggested publication types and series grouping. Acquired CBZ files may also require the separate acquisition import review because a filename alone does not meet the automatic selection threshold.
+1. Copy an EPUB, PDF or CBZ into `data/library`. With the default Compose setup this folder appears inside the server as `/library`. If you changed the mount, use the host folder mapped to the server path shown during setup.
+2. Sign in as the first administrator. Choose **Scan library** on the empty library screen or in **Settings → Library**. You can leave the page while the scan runs.
+3. Choose **Read in Bokhylle** to open the first title or browse the household library. You can set reading interests later. If nothing appears, check the mount, file types and permissions, then choose **Scan again**.
+
+Scans read available metadata from your files. The books stay in the mounted directory. The catalogue and account data live in `data/config/bokhylle.db`. CBZ metadata comes from filenames. After a scan, an administrator can open **Library → Review imports** to check suggested publication types and series grouping. Acquired CBZ files may also require the separate acquisition import review because a filename alone does not meet the automatic selection threshold.
 
 During onboarding, each adult chooses language and format preferences. These preferences guide discovery and acquisition. An adult can add an existing shared book to their private shelf without copying the file. Only administrators browse and assign child shelves; other adult shelves remain private, even from administrators in the app. In Settings → Household, an administrator can turn off **Can add books to the shared library** for an adult account. That reader can still use existing books and ask an administrator to approve new ones.
+
+The library search covers all matching books in the selected shelf. Use **Jump to letter** when sorting titles, change the scope to see another shelf you can access, or remove an active filter. Opening a book and going back restores the search, filters and your place in the results. A book already available to your household can be added to your own shelf without a new download.
+
+See [Library maintenance](operations.md#library-maintenance) if a scan reports a changed file or an old EPUB reading list appears as a series.
 
 ### Private and shared books
 
@@ -243,7 +253,10 @@ open the matching request; download failures open the matching item in Activity.
 **Choose a version** opens that download's version chooser. The panel closes
 after selecting a message. Children open their own requests or assigned books.
 Administrators can also select a pending request's cover or title to open it,
-or use the separate Approve and Decline buttons in the panel.
+or use the separate Approve and Decline buttons in the panel. Deciding a request
+marks its linked alert read. An approval can mean the search has started.
+Bokhylle shows when the book reaches the shelf and whether delivery succeeded.
+Requests for the same book from other readers stay separate.
 
 ## Readers and assistants
 
@@ -265,8 +278,9 @@ children. An administrator can set an explicit direction in **Fix details** or
 choose **Inherit**. A series can also provide a default. When nothing is set,
 EPUB uses its embedded page progression direction, followed by left to right.
 Choosing **Inherit** in the reader clears the personal override.
-Long contents and search lists scroll inside their panels. Browser reading
-requires a network connection.
+Contents, Search and Display open as scrollable panels or a sheet on a small screen. At the end, choose **Mark finished**. You can also change the finished mark on the book page. Starting over asks for confirmation before replacing your saved place.
+
+Browser reading requires a network connection. If saving is interrupted, the reader keeps your latest turn in memory, retries and offers a manual retry. Wait for the warning to clear before closing the tab or reloading. If another device saved a different position, choose which place to use. Your place belongs to a specific file and profile.
 
 Children can open only files on their assigned shelf. **Continue reading**
 shows progress for the position Bokhylle will open. PDF and CBZ share exact

@@ -1,9 +1,11 @@
+import { languageLabel } from '../lib/languages'
 import { BookDetailSkeleton } from '../components/ContentSkeletons'
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
-import { ArrowLeft, BookCheck, BookOpen, BookPlus, ChevronDown, Download, Heart, Search, Send } from 'lucide-react'
+import { ArrowLeft, BookCheck, BookOpen, BookPlus, ChevronDown, Check, Download, Heart, Search, Send } from 'lucide-react'
 import { ApiError } from '../api/client'
 import { createAcquisitionForBook, createHttpAcquisitionForBook } from '../api/acquisitions'
+import { fetchBookCompletion, setBookCompletion } from '../api/reader'
 import { fetchDemoActivity, startDemoGet } from '../api/demo'
 import {
   type BookDetail as BookDetailData,
@@ -69,6 +71,8 @@ export function BookDetail({ bookId }: { bookId: string }) {
   const [choosingId, setChoosingId] = useState<string | null>(null)
   const [linkBusy, setLinkBusy] = useState(false)
   const [linkError, setLinkError] = useState<string | null>(null)
+  const [finished, setFinished] = useState<boolean | null>(null)
+  const [actionNotice, setActionNotice] = useState<string | null>(null)
   const shelfMutation = useMutation()
   const versionMutation = useMutation()
 
@@ -125,6 +129,13 @@ export function BookDetail({ bookId }: { bookId: string }) {
       .then((data) => {
         if (!cancelled) {
           setBook(data)
+          if (data.files.length) {
+            void fetchBookCompletion(id)
+              .then((completion) => {
+                if (!cancelled && typeof completion?.completed === 'boolean') setFinished(completion.completed)
+              })
+              .catch(() => { /* Reading options remain available without a completion status. */ })
+          }
         }
       })
       .catch((caught: unknown) => {
@@ -166,7 +177,7 @@ export function BookDetail({ bookId }: { bookId: string }) {
     return () => {
       cancelled = true
     }
-  }, [id, isChild, demo])
+  }, [id, isChild, demo, user?.id])
 
   if (error) {
     return (
@@ -185,7 +196,7 @@ export function BookDetail({ bookId }: { bookId: string }) {
 
   if (!book) {
     return (
-      <BookDetailSkeleton />
+      <BookDetailSkeleton bookId={Number(bookId) || undefined} />
     )
   }
 
@@ -202,6 +213,12 @@ export function BookDetail({ bookId }: { bookId: string }) {
     ?? book.files.find((file) => file.format === user?.preferredFormat)
     ?? book.files[0]
   const readerFile = primaryFile
+  const edition = primaryFile && book.editions.find((item) => item.id === primaryFile.editionId)
+  const language = edition?.language || book.language
+  const comic = book.publicationKind === 'comic' || book.publicationKind === 'manga'
+  const seriesLine = book.series && [book.series, book.seriesNumber && `${comic ? 'Volume' : 'Book'} ${book.seriesNumber}`].filter(Boolean).join(' · ')
+  const catalogueYear = book.publicationYear && !book.editions.some((item) => item.publicationYear === book.publicationYear)
+    ? book.publicationYear : null
   const availableLanguage = preferredLanguages.find((language) =>
     book.availableLanguages?.includes(language),
   )
@@ -243,6 +260,7 @@ export function BookDetail({ bookId }: { bookId: string }) {
             )}
             <BookCover
               src={coverUrl(book.id)}
+              sizes="(min-width: 640px) 208px, 88px"
               loading="eager"
               fetchPriority="high"
               onReady={() => setLoadedCoverId(book.id)}
@@ -284,20 +302,19 @@ export function BookDetail({ bookId }: { bookId: string }) {
             ) : (
               <p className="mt-3 text-base text-ink-soft">{authorList(book.authors)}</p>
             )}
-            {book.seriesId && (book.publicationKind === 'comic' || book.publicationKind === 'manga') && (
-              <Link to={`/series/${book.seriesId}${isChild || book.onShelf ? '' : '?scope=household'}`} className="mt-3 inline-block text-sm text-accent hover:text-accent-strong">
-                View {book.series ?? 'series'} volumes
-              </Link>
-            )}
-
-            <MetaLine tone="soft" className="mt-2 break-words" items={[
+            {seriesLine && <p className="mt-2 break-words text-sm text-ink-soft">
+              {book.seriesId && comic
+                ? <Link to={`/series/${book.seriesId}${isChild || book.onShelf ? '' : '?scope=household'}`}
+                    aria-label={`View ${book.series} volumes`} className="inline-block text-accent hover:text-accent-strong">{seriesLine}</Link>
+                : seriesLine}
+            </p>}
+            <MetaLine tone="soft" className="mt-3 break-words" items={[
+              language ? languageLabel(language) : availabilityLabel,
+              primaryFile?.format.toUpperCase() ?? null,
+              edition && !edition.unknown && edition.publicationYear ? `${edition.publicationYear} edition` : null,
               book.rating && book.ratingCount && book.ratingCount >= 10
                 ? `★ ${book.rating.toFixed(1)} · ${book.ratingCount >= 1000 ? `${(book.ratingCount / 1000).toFixed(1)}k` : String(book.ratingCount)} ratings`
                 : null,
-              book.publicationYear ? String(book.publicationYear) : null,
-              book.language?.toUpperCase() ?? availabilityLabel,
-              book.series ? `${book.series}${book.seriesNumber ? ` · ${book.publicationKind === 'comic' || book.publicationKind === 'manga' ? 'Volume' : 'Book'} ${book.seriesNumber}` : ''}` : null,
-              primaryFile?.format.toUpperCase() ?? null,
             ]} />
           </div>
 
@@ -323,6 +340,9 @@ export function BookDetail({ bookId }: { bookId: string }) {
                 {book.files.map((file) => <option key={file.id} value={file.id}>{file.format.toUpperCase()} · {formatBytes(file.size)} · {file.filename}</option>)}
               </Select>
             </Field>}
+            {primaryFile && !isChild && demo && !book.onShelf && !demoPending && (
+              <p className="border-l-2 border-accent pl-3 text-sm text-ink-soft">Available in the household library. The demo simulates a download and optional delivery to Demo Kindle. No email is sent.</p>
+            )}
             <div role="group" aria-label="Reading actions" className="grid gap-2 [&_svg]:shrink-0 sm:flex sm:flex-wrap sm:items-center sm:gap-3">
             {readerFile && (
               <ButtonLink to={`/read/${book.id}/${readerFile.id}`} variant="primary" size="lg" className="sm:min-w-56">
@@ -333,9 +353,9 @@ export function BookDetail({ bookId }: { bookId: string }) {
               <>
               <Button variant="primary" size="lg" className="sm:min-w-56" disabled={demoBusy || (!book.onShelf && (demoPending === null || demoPending))} onClick={() => book.onShelf ? setDemoSendOpen(true) : void tryDemoGet(true)}>
                 <Send size={16} aria-hidden />
-                {demoBusy ? 'Working…' : book.onShelf ? 'Send to Demo Kindle' : demoPending ? 'Getting…' : 'Get & Send to Kindle'}
+                {demoBusy ? 'Working…' : book.onShelf ? 'Send to Demo Kindle' : demoPending ? 'Getting…' : 'Simulate Get & Send'}
               </Button>
-              {!book.onShelf && !demoPending && <Button variant="secondary" size="lg" disabled={demoBusy || demoPending === null} onClick={() => void tryDemoGet()}>Get for my shelf</Button>}
+              {!book.onShelf && !demoPending && <Button variant="secondary" size="lg" disabled={demoBusy || demoPending === null} onClick={() => void tryDemoGet()}>Add to my shelf</Button>}
               </>
             )}
             {primaryFile && !isChild && !demo && (
@@ -358,19 +378,32 @@ export function BookDetail({ bookId }: { bookId: string }) {
                 aria-label={book.onShelf ? 'Remove from my shelf' : 'Add to my shelf'} aria-pressed={book.onShelf}
                 title={book.onShelf ? 'Remove from my shelf' : 'Add to my shelf'}
                 className="min-w-0 flex-1 aria-pressed:bg-surface-2 aria-pressed:text-accent sm:flex-none"
-                disabled={shelfMutation.busyKey === 'shelf'} onClick={() => void shelfMutation.run(
+                disabled={!!shelfMutation.busyKey} onClick={() => void shelfMutation.run(
                 'shelf', () => book.onShelf ? removeBookFromShelf(book.id) : addBookToShelf(book.id),
-                'Could not update your shelf', refreshBook,
+                'Could not update your shelf', () => { setActionNotice(book.onShelf ? 'Removed from your shelf.' : 'Added to your shelf.'); refreshBook() },
               )}>
                 {book.onShelf ? <BookCheck size={20} aria-hidden /> : <BookPlus size={20} aria-hidden />}
                 <span className="hidden sm:inline">{book.onShelf ? 'On my shelf' : 'Add to shelf'}</span>
+              </Button>}
+              {readerFile && finished !== null && <Button variant="ghost" size="sm"
+                aria-label={finished ? 'Undo finished' : 'Mark finished'} aria-pressed={finished}
+                title={finished ? 'Undo finished' : 'Mark finished'}
+                className="min-w-0 flex-1 aria-pressed:bg-surface-2 aria-pressed:text-accent sm:flex-none"
+                disabled={!!shelfMutation.busyKey} onClick={() => void shelfMutation.run(
+                  'completion', () => setBookCompletion(book.id, !finished, user?.id), 'Could not update reading status',
+                  (result) => {
+                    setFinished(result.completed)
+                    setActionNotice(result.completed ? 'Marked as finished.' : 'Removed the finished mark.')
+                  },
+                )}>
+                <Check size={20} aria-hidden /><span className="hidden sm:inline">{finished ? 'Finished' : 'Mark finished'}</span>
               </Button>}
               <Button variant="ghost" size="sm" aria-label={book.preference === 'liked' ? 'Liked' : 'Like'} aria-pressed={book.preference === 'liked'}
                 title={book.preference === 'liked' ? 'Unlike this book' : 'Like this book'}
                 className="min-w-0 flex-1 aria-pressed:bg-surface-2 aria-pressed:text-accent sm:flex-none"
                 disabled={!!shelfMutation.busyKey} onClick={() => void shelfMutation.run(
                 'like', () => setBookPreference(book.id, book.preference === 'liked' ? null : 'liked'),
-                'Could not update that like', refreshBook,
+                'Could not update that like', () => { setActionNotice(book.preference === 'liked' ? 'Like removed.' : 'Added to your likes.'); refreshBook() },
               )}><Heart size={20} fill={book.preference === 'liked' ? 'currentColor' : 'none'} aria-hidden /><span className="hidden sm:inline">{book.preference === 'liked' ? 'Liked' : 'Like'}</span></Button>
               {!isChild && <BookActionsMenu>{(close) => <>
                 {primaryFile && <ButtonAnchor href={downloadUrl(book.id, primaryFile.id)} variant="ghost" size="sm" className="w-full justify-start" onClick={close}>
@@ -396,8 +429,9 @@ export function BookDetail({ bookId }: { bookId: string }) {
             {versionMutation.error && <p role="alert" className="text-sm text-danger">{versionMutation.error}</p>}
             {demoNotice && <p role="status" className="mt-3 border-l-2 border-accent pl-3 text-sm text-ink-soft">{demoNotice}</p>}
             {demo && demoPending && !book.onShelf && <Link to="/activity" className="mt-3 inline-block text-sm text-accent">Follow in Activity</Link>}
+            {actionNotice && !shelfMutation.busyKey && !shelfMutation.error && <p role="status" className="border-l-2 border-accent pl-3 text-sm text-ink-soft">{actionNotice}</p>}
             {shelfMutation.error && (
-              <p className="mt-3 border-l-2 border-danger pl-3 text-sm text-danger">
+              <p role="alert" className="mt-3 border-l-2 border-danger pl-3 text-sm text-danger">
                 {shelfMutation.error}
               </p>
             )}
@@ -464,15 +498,16 @@ export function BookDetail({ bookId }: { bookId: string }) {
         </section>
       )}
 
-      {(book.editions.length > 1 || book.editions.some((edition) => !edition.unknown)) && (
+      {(catalogueYear || book.editions.length > 1 || book.editions.some((edition) => !edition.unknown || !!edition.publicationYear)) && (
         <section>
-          <SectionMark title="Editions" />
+          <SectionMark title={book.editions.length ? 'Editions' : 'Catalogue details'} />
+          {catalogueYear && <p className="mt-3 text-sm text-ink-soft">Catalogue year · {catalogueYear}</p>}
           <div className="mt-2 divide-y divide-line">
             {book.editions.map((edition) => (
               <div key={edition.id} className="grid gap-1.5 py-4 sm:grid-cols-[10rem_1fr]">
                 <MetaLine
                   items={[
-                    edition.language?.toUpperCase() ?? 'Edition',
+                    edition.language ? languageLabel(edition.language) : 'Edition',
                     edition.publicationYear ? String(edition.publicationYear) : null,
                   ]}
                 />

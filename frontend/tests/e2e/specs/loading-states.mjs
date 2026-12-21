@@ -44,7 +44,7 @@ export default async function loadingStates(page, { base }) {
   const originalHeader = await header.elementHandle()
   expect(await originalHeader.isVisible(), 'navigation must stay mounted while a page chunk loads')
   await page.getByRole('link', { name: 'Library', exact: true }).first().click()
-  await page.getByText('Nothing here yet.', { exact: true }).waitFor()
+  await page.getByText('The household library is empty', { exact: true }).waitFor()
   expect(await originalHeader.isVisible(), 'navigation must remain usable while a page chunk loads')
   releaseChunk()
   await page.getByRole('button', { name: 'Account menu' }).click()
@@ -65,7 +65,8 @@ export default async function loadingStates(page, { base }) {
     }
   }
   await page.emulateMedia({ reducedMotion: 'reduce' })
-  expect(await bookStatus.locator('.animate-pulse').evaluate((node) => getComputedStyle(node).animationName) === 'none', 'reduced motion disables skeleton pulsing')
+  expect((await bookStatus.locator('.animate-pulse').evaluateAll((nodes) => nodes.map((node) => getComputedStyle(node).animationName))).every((name) => name === 'none'), 'reduced motion disables skeleton pulsing')
+  expect(await bookStatus.locator('[aria-hidden="true"] .visible').isVisible(), 'the cover field appears before the placeholder shapes')
   releaseBook()
   await page.getByRole('heading', { name: BOOK.title, exact: true }).waitFor()
   expect(await bookStatus.count() === 0, 'loaded content replaces its loading announcement')

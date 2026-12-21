@@ -28,25 +28,27 @@ export function SettingsFields({
   const [testResult, setTestResult] = useState<Record<string, string>>({})
   const [testing, setTesting] = useState<string | null>(null)
 
-  async function load(): Promise<boolean> {
-    try {
-      const data = await fetchAdminSettings()
+  function load(active: () => boolean = () => true): Promise<boolean> {
+    return fetchAdminSettings().then((data) => {
+      if (!active()) return false
       setValues(data.settings)
       setEnvOverrides(data.envOverrides)
       setSecretsConfigured(data.secretsConfigured)
       setEdits({})
       setError(null)
       return true
-    } catch (caught) {
-      setError(caught instanceof ApiError ? caught.message : 'Failed to load settings')
+    }).catch((caught: unknown) => {
+      if (active()) setError(caught instanceof ApiError ? caught.message : 'Failed to load settings')
       return false
-    } finally {
-      setLoading(false)
-    }
+    }).finally(() => {
+      if (active()) setLoading(false)
+    })
   }
 
   useEffect(() => {
-    void load()
+    let active = true
+    void load(() => active)
+    return () => { active = false }
   }, [])
 
   function valueOf(field: Field): string | boolean {

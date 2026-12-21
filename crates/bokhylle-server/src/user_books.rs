@@ -86,7 +86,7 @@ pub async fn claim_all(pool: &SqlitePool, user_id: i64) -> Result<u64, AppError>
     let mut tx = pool.begin().await?;
     let visibility = crate::services::sharing::predicate("b.id", user_id);
     let sql = format!("SELECT b.id FROM books b WHERE {visibility}
-        AND EXISTS(SELECT 1 FROM editions e JOIN book_files f ON f.edition_id = e.id WHERE e.book_id = b.id)");
+        AND EXISTS(SELECT 1 FROM editions e JOIN available_book_files f ON f.edition_id = e.id WHERE e.book_id = b.id)");
     let ids: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
         .fetch_all(&mut *tx)
         .await?;

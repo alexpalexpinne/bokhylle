@@ -306,9 +306,12 @@ pub async fn get_progress(
 /// so `lshift(1024, -2)` overflows to 0), and the loop stops at the first
 /// offset beyond EOF.
 pub fn partial_md5(path: &std::path::Path) -> Option<String> {
+    partial_md5_file(std::fs::File::open(path).ok()?)
+}
+
+pub(crate) fn partial_md5_file(mut file: std::fs::File) -> Option<String> {
     use std::io::{Read, Seek, SeekFrom};
 
-    let mut file = std::fs::File::open(path).ok()?;
     let length = file.metadata().ok()?.len();
     let mut hasher = md5::Md5::new();
     let mut buffer = [0u8; 1024];
@@ -341,7 +344,8 @@ async fn resolve_document(
     document: &str,
 ) -> Result<Option<(i64, i64)>, KosyncError> {
     let cached: Option<(Option<i64>, Option<i64>, i64)> = sqlx::query_as(
-        "SELECT book_id, book_file_id, checked_at FROM kosync_documents WHERE document = ?",
+        "SELECT book_id, book_file_id, checked_at FROM kosync_documents WHERE document = ?
+        AND (book_file_id IS NULL OR EXISTS (SELECT 1 FROM available_book_files f WHERE f.id = book_file_id))",
     )
     .bind(document)
     .fetch_optional(&state.db)
@@ -361,7 +365,7 @@ async fn resolve_document(
 
     let candidates: Vec<(i64, i64, String, String, String)> = sqlx::query_as(
         "SELECT f.id, e.book_id, f.path, b.title, f.format
-         FROM book_files f
+         FROM available_book_files f
          JOIN editions e ON e.id = f.edition_id
          JOIN books b ON b.id = e.book_id
          ORDER BY f.id",

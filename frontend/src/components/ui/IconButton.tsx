@@ -19,7 +19,7 @@ export function IconButton({
       type="button"
       aria-label={label}
       onClick={onClick}
-      className={`pressable inline-flex items-center justify-center rounded-[3px] transition-[background-color,color,transform] duration-150 ease-smooth ${
+      className={`pressable inline-flex max-h-[48px] max-w-[48px] items-center justify-center rounded-[3px] transition-[background-color,color,transform] duration-150 ease-smooth ${
         size === 'sm' ? 'h-12 w-12 sm:h-8 sm:w-8' : 'h-12 w-12 sm:h-10 sm:w-10'
       } ${
         tone === 'danger'

@@ -41,7 +41,12 @@ async fn json_body(response: axum::response::Response) -> Value {
     serde_json::from_slice(&bytes).unwrap()
 }
 
-async fn seed_file(app: &common::TestApp, path: &str, format: &str, sha: &str) -> (i64, i64) {
+async fn seed_file(
+    app: &common::TestApp,
+    path: &std::path::Path,
+    format: &str,
+) -> (i64, i64, String) {
+    let sha = bokhylle_server::library::hash_file(path).unwrap();
     let book_id: i64 = sqlx::query_scalar(
         "INSERT INTO books (title, normalized_title) VALUES ('Reader Book', 'reader book') RETURNING id",
     )
@@ -57,16 +62,30 @@ async fn seed_file(app: &common::TestApp, path: &str, format: &str, sha: &str) -
     .unwrap();
     let file_id: i64 = sqlx::query_scalar(
         "INSERT INTO book_files (edition_id, path, format, size, sha256)
-         VALUES (?, ?, ?, 20, ?) RETURNING id",
+         VALUES (?, ?, ?, ?, ?) RETURNING id",
     )
     .bind(edition_id)
-    .bind(path)
+    .bind(path.to_str().unwrap())
     .bind(format)
-    .bind(sha)
+    .bind(path.metadata().unwrap().len() as i64)
+    .bind(&sha)
     .fetch_one(&app.state.db)
     .await
     .unwrap();
-    (book_id, file_id)
+    (book_id, file_id, sha)
+}
+
+async fn replace_file(app: &common::TestApp, path: &std::path::Path, id: i64) -> String {
+    std::fs::write(path, b"a revised file").unwrap();
+    let digest = bokhylle_server::library::hash_file(path).unwrap();
+    sqlx::query("UPDATE book_files SET sha256 = ?, size = ?, scan_stamp = NULL WHERE id = ?")
+        .bind(&digest)
+        .bind(path.metadata().unwrap().len() as i64)
+        .bind(id)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    digest
 }
 
 fn content_url(book_id: i64, file_id: i64) -> String {
@@ -110,7 +129,7 @@ async fn reading_direction_has_a_shared_default_and_shelf_scoped_profile_overrid
         .execute(&app.state.db)
         .await
         .unwrap();
-    let (book_id, file_id) = seed_file(&app, epub.to_str().unwrap(), "epub", "sha").await;
+    let (book_id, file_id, _) = seed_file(&app, &epub, "epub").await;
     let direction = direction_url(book_id, file_id);
     let position = position_url(book_id, file_id);
 
@@ -257,11 +276,11 @@ async fn explicit_book_completion_survives_passive_saves_and_rejects_stale_tabs(
         .await
         .unwrap();
     let cookie = common::login(&app, "reader", "password123").await;
-    let (book_id, file_id) = seed_file(&app, epub.to_str().unwrap(), "epub", "sha-one").await;
+    let (book_id, file_id, sha) = seed_file(&app, &epub, "epub").await;
     let position = position_url(book_id, file_id);
     let completion = format!("/api/books/{book_id}/completion");
 
-    let mut finished = update("sha-one", "epubcfi(/6/2)", 0.9, 0);
+    let mut finished = update(&sha, "epubcfi(/6/2)", 0.9, 0);
     finished["completed"] = json!(true);
     let saved = request(&app, "PUT", &position, &cookie, Some(finished), None).await;
     assert_eq!(saved.status(), StatusCode::OK);
@@ -271,7 +290,7 @@ async fn explicit_book_completion_survives_passive_saves_and_rejects_stale_tabs(
         "PUT",
         &position,
         &cookie,
-        Some(update("sha-one", "epubcfi(/6/4)", 0.4, 1)),
+        Some(update(&sha, "epubcfi(/6/4)", 0.4, 1)),
         None,
     )
     .await;
@@ -295,7 +314,7 @@ async fn explicit_book_completion_survives_passive_saves_and_rejects_stale_tabs(
             "PUT",
             &position,
             &cookie,
-            Some(json!({"sha256": "sha-one", "locator": "epubcfi(/6/6)", "percentage": 0.9, "completed": true, "expectedRevision": 2})),
+            Some(json!({"sha256": &sha, "locator": "epubcfi(/6/6)", "percentage": 0.9, "completed": true, "expectedRevision": 2})),
             None,
         )
         .await
@@ -340,7 +359,7 @@ async fn comic_pages_and_positions_are_child_shelf_scoped() {
         .await
         .unwrap();
     let kid = common::login(&app, "kid", "password123").await;
-    let (book_id, file_id) = seed_file(&app, cbz.to_str().unwrap(), "cbz", "comic-sha").await;
+    let (book_id, file_id, sha) = seed_file(&app, &cbz, "cbz").await;
     let manifest = format!("/api/books/{book_id}/files/{file_id}/pages");
     let page = format!("{manifest}/2");
     let position = position_url(book_id, file_id);
@@ -368,7 +387,7 @@ async fn comic_pages_and_positions_are_child_shelf_scoped() {
             "PUT",
             &position,
             &kid,
-            Some(update("comic-sha", "2", 0.66, 0)),
+            Some(update(&sha, "2", 0.66, 0)),
             None
         )
         .await
@@ -409,8 +428,8 @@ async fn content_is_inline_ranged_and_private_for_epub_and_pdf() {
         .await
         .unwrap();
     let cookie = common::login(&app, "adult", "password123").await;
-    let (book_id, file_id) = seed_file(&app, epub.to_str().unwrap(), "epub", "sha-one").await;
-    let (pdf_book, pdf_file) = seed_file(&app, pdf.to_str().unwrap(), "pdf", "sha-two").await;
+    let (book_id, file_id, _) = seed_file(&app, &epub, "epub").await;
+    let (pdf_book, pdf_file, _) = seed_file(&app, &pdf, "pdf").await;
 
     let response = request(
         &app,
@@ -469,6 +488,51 @@ async fn content_is_inline_ranged_and_private_for_epub_and_pdf() {
             .status(),
         StatusCode::UNAUTHORIZED
     );
+    for rejected in ["bytes=33-40", "bytes=invalid", "bytes=0-1,4-6"] {
+        let response = request(
+            &app,
+            "GET",
+            &content_url(book_id, file_id),
+            &cookie,
+            None,
+            Some(rejected),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+        assert_eq!(response.headers()[header::CONTENT_RANGE], "bytes */20");
+    }
+    let head = request(
+        &app,
+        "HEAD",
+        &content_url(book_id, file_id),
+        &cookie,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(head.headers()[header::CONTENT_LENGTH], "20");
+    assert!(
+        to_bytes(head.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let suffix = request(
+        &app,
+        "GET",
+        &content_url(book_id, file_id),
+        &cookie,
+        None,
+        Some("bytes=-5"),
+    )
+    .await;
+    // The response must stream the same file even when its path is reused.
+    std::fs::rename(&epub, library.path().join("moved.epub")).unwrap();
+    std::fs::write(&epub, b"unrelated-book-bytes").unwrap();
+    assert_eq!(
+        to_bytes(suffix.into_body(), usize::MAX).await.unwrap(),
+        b"bytes".as_slice()
+    );
     std::fs::remove_file(epub).unwrap();
     assert_eq!(
         request(
@@ -497,7 +561,7 @@ async fn pdf_pages_are_file_bound_and_validated() {
         .await
         .unwrap();
     let cookie = common::login(&app, "adult", "password123").await;
-    let (book_id, file_id) = seed_file(&app, pdf.to_str().unwrap(), "pdf", "pdf-sha").await;
+    let (book_id, file_id, sha) = seed_file(&app, &pdf, "pdf").await;
     let url = position_url(book_id, file_id);
     let initial = json_body(request(&app, "GET", &url, &cookie, None, None).await).await;
     assert_eq!(initial["format"], "pdf");
@@ -508,7 +572,7 @@ async fn pdf_pages_are_file_bound_and_validated() {
                 "PUT",
                 &url,
                 &cookie,
-                Some(update("pdf-sha", locator, 0.5, 0)),
+                Some(update(&sha, locator, 0.5, 0)),
                 None
             )
             .await
@@ -521,7 +585,7 @@ async fn pdf_pages_are_file_bound_and_validated() {
         "PUT",
         &url,
         &cookie,
-        Some(update("pdf-sha", "2", 0.5, 0)),
+        Some(update(&sha, "2", 0.5, 0)),
         None,
     )
     .await;
@@ -573,18 +637,14 @@ async fn pdf_pages_are_file_bound_and_validated() {
             "PUT",
             &url,
             &cookie,
-            Some(update("pdf-sha", "4", 0.9, 1)),
+            Some(update(&sha, "4", 0.9, 1)),
             None
         )
         .await
         .status(),
         StatusCode::CONFLICT
     );
-    sqlx::query("UPDATE book_files SET sha256 = 'new-pdf-sha' WHERE id = ?")
-        .bind(file_id)
-        .execute(&app.state.db)
-        .await
-        .unwrap();
+    replace_file(&app, &pdf, file_id).await;
     assert_eq!(
         json_body(request(&app, "GET", &url, &cookie, None, None).await).await["position"],
         Value::Null
@@ -606,21 +666,36 @@ async fn positions_are_profile_scoped_and_revision_checked() {
     }
     let first = common::login(&app, "first", "password123").await;
     let second = common::login(&app, "second", "password123").await;
-    let (book_id, file_id) = seed_file(&app, epub.to_str().unwrap(), "epub", "sha-one").await;
+    let (book_id, file_id, sha) = seed_file(&app, &epub, "epub").await;
     let url = position_url(book_id, file_id);
 
     let initial = request(&app, "GET", &url, &first, None, None).await;
     assert_eq!(initial.status(), StatusCode::OK);
-    assert_eq!(json_body(initial).await["position"], Value::Null);
-    let saved = request(
-        &app,
-        "PUT",
-        &url,
-        &first,
-        Some(update("sha-one", "epubcfi(/6/2)", 0.25, 0)),
-        None,
-    )
-    .await;
+    let initial = json_body(initial).await;
+    assert_eq!(initial["position"], Value::Null);
+    assert!(initial["userId"].is_number());
+    let mut queued = update(&sha, "epubcfi(/6/2)", 0.25, 0);
+    queued["expectedUserId"] = initial["userId"].clone();
+    // A profile switch can change the cookie while a previous PUT is in flight.
+    for (target, body) in [
+        (url.clone(), queued.clone()),
+        (
+            format!("/api/books/{book_id}/completion"),
+            json!({"completed":true,"expectedUserId":initial["userId"]}),
+        ),
+        (
+            direction_url(book_id, file_id),
+            json!({"direction":"rtl","expectedUserId":initial["userId"]}),
+        ),
+    ] {
+        assert_eq!(
+            request(&app, "PUT", &target, &second, Some(body), None)
+                .await
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+    }
+    let saved = request(&app, "PUT", &url, &first, Some(queued), None).await;
     assert_eq!(saved.status(), StatusCode::OK);
     let saved = json_body(saved).await;
     assert_eq!(saved["position"]["revision"], 1);
@@ -635,7 +710,7 @@ async fn positions_are_profile_scoped_and_revision_checked() {
         "PUT",
         &url,
         &first,
-        Some(update("sha-one", "epubcfi(/6/4)", 0.5, 0)),
+        Some(update(&sha, "epubcfi(/6/4)", 0.5, 0)),
         None,
     )
     .await;
@@ -645,7 +720,7 @@ async fn positions_are_profile_scoped_and_revision_checked() {
         "PUT",
         &url,
         &first,
-        Some(update("sha-one", "epubcfi(/6/4)", 0.5, 1)),
+        Some(update(&sha, "epubcfi(/6/4)", 0.5, 1)),
         None,
     )
     .await;
@@ -656,7 +731,7 @@ async fn positions_are_profile_scoped_and_revision_checked() {
             "PUT",
             &url,
             &first,
-            Some(update("sha-one", "epubcfi(/6/6)", 0.75, 1)),
+            Some(update(&sha, "epubcfi(/6/6)", 0.75, 1)),
             None,
         )
         .await
@@ -664,9 +739,9 @@ async fn positions_are_profile_scoped_and_revision_checked() {
         StatusCode::CONFLICT
     );
     for invalid in [
-        update("sha-one", "", 0.5, 2),
-        update("sha-one", "epubcfi(/6/6)", 1.5, 2),
-        update("sha-one", &"x".repeat(4097), 0.5, 2),
+        update(&sha, "", 0.5, 2),
+        update(&sha, "epubcfi(/6/6)", 1.5, 2),
+        update(&sha, &"x".repeat(4097), 0.5, 2),
     ] {
         assert_eq!(
             request(&app, "PUT", &url, &first, Some(invalid), None)
@@ -678,11 +753,7 @@ async fn positions_are_profile_scoped_and_revision_checked() {
 
     // A rescan can replace bytes at the same file id. The old CFI is never
     // returned, and the new identity starts with an expected revision of zero.
-    sqlx::query("UPDATE book_files SET sha256 = 'sha-new' WHERE id = ?")
-        .bind(file_id)
-        .execute(&app.state.db)
-        .await
-        .unwrap();
+    let new_sha = replace_file(&app, &epub, file_id).await;
     assert_eq!(
         json_body(request(&app, "GET", &url, &first, None, None).await).await["position"],
         Value::Null
@@ -693,7 +764,7 @@ async fn positions_are_profile_scoped_and_revision_checked() {
             "PUT",
             &url,
             &first,
-            Some(update("sha-one", "epubcfi(/6/8)", 0.8, 2)),
+            Some(update(&sha, "epubcfi(/6/8)", 0.8, 2)),
             None,
         )
         .await
@@ -705,7 +776,7 @@ async fn positions_are_profile_scoped_and_revision_checked() {
         "PUT",
         &url,
         &first,
-        Some(update("sha-new", "epubcfi(/6/2)", 0.1, 0)),
+        Some(update(&new_sha, "epubcfi(/6/2)", 0.1, 0)),
         None,
     )
     .await;
@@ -733,7 +804,7 @@ async fn child_can_read_assigned_epub_until_shelf_access_is_removed() {
         .await
         .unwrap();
     let kid = common::login(&app, "kid", "password123").await;
-    let (book_id, file_id) = seed_file(&app, epub.to_str().unwrap(), "epub", "sha-one").await;
+    let (book_id, file_id, sha) = seed_file(&app, &epub, "epub").await;
     let content = content_url(book_id, file_id);
     let position = position_url(book_id, file_id);
 
@@ -749,7 +820,7 @@ async fn child_can_read_assigned_epub_until_shelf_access_is_removed() {
             "PUT",
             &position,
             &kid,
-            Some(update("sha-one", "epubcfi(/6/2)", 0.1, 0)),
+            Some(update(&sha, "epubcfi(/6/2)", 0.1, 0)),
             None,
         )
         .await
@@ -777,7 +848,7 @@ async fn child_can_read_assigned_epub_until_shelf_access_is_removed() {
             "PUT",
             &position,
             &kid,
-            Some(update("sha-one", "epubcfi(/6/2)", 0.1, 0)),
+            Some(update(&sha, "epubcfi(/6/2)", 0.1, 0)),
             None,
         )
         .await
@@ -827,13 +898,13 @@ async fn continue_reading_merges_sources_without_guessing_a_browser_position() {
         .fetch_one(&app.state.db)
         .await
         .unwrap();
-    let (book_id, file_id) = seed_file(&app, epub.to_str().unwrap(), "epub", "sha-one").await;
+    let (book_id, file_id, sha) = seed_file(&app, &epub, "epub").await;
     let saved = request(
         &app,
         "PUT",
         &position_url(book_id, file_id),
         &cookie,
-        Some(update("sha-one", "epubcfi(/6/2)", 0.35, 0)),
+        Some(update(&sha, "epubcfi(/6/2)", 0.35, 0)),
         None,
     )
     .await;
@@ -858,6 +929,17 @@ async fn continue_reading_merges_sources_without_guessing_a_browser_position() {
     assert_eq!(items[0]["percentage"], 0.42);
     assert_eq!(items[0]["browserFileId"], file_id);
     assert_eq!(items[0]["browserPercentage"], 0.35);
+    assert_eq!(items[0]["resumeFileId"], Value::Null);
+    sqlx::query(
+        "UPDATE reading_progress SET locator = '/body/DocFragment[2]/body/p[1]' WHERE user_id = ?",
+    )
+    .bind(user_id)
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+    let latest =
+        json_body(request(&app, "GET", "/api/books/continue", &cookie, None, None).await).await;
+    assert_eq!(latest[0]["resumeFileId"], file_id);
     assert_eq!(items[0]["epubFileId"], file_id);
 
     let detail = json_body(
@@ -876,11 +958,7 @@ async fn continue_reading_merges_sources_without_guessing_a_browser_position() {
 
     // A changed file never advertises the old browser position, while the
     // independently synced KOReader percentage remains visible.
-    sqlx::query("UPDATE book_files SET sha256 = 'sha-new' WHERE id = ?")
-        .bind(file_id)
-        .execute(&app.state.db)
-        .await
-        .unwrap();
+    replace_file(&app, &epub, file_id).await;
     let items =
         json_body(request(&app, "GET", "/api/books/continue", &cookie, None, None).await).await;
     assert_eq!(items[0]["source"], "koreader");

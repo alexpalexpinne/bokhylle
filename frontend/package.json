@@ -11,7 +11,7 @@
     "lint": "oxlint",
     "licenses:check": "node scripts/check-licenses.mjs",
     "preview": "vite preview",
-    "test:e2e": "node --test tests/e2e/runner.test.mjs && node tests/e2e/run.mjs"
+    "test:e2e": "node --test tests/e2e/*.test.mjs && node tests/e2e/run.mjs"
   },
   "dependencies": {
     "@fontsource-variable/ibm-plex-sans": "^5.3.0",
@@ -23,7 +23,7 @@
     "pdfjs-dist": "6.3.289",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
-    "react-router-dom": "^7.18.4"
+    "react-router-dom": "^7.18.8"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.3",
@@ -37,7 +37,7 @@
     "playwright-core": "^1.63.0",
     "tailwindcss": "^4.3.3",
     "typescript": "~6.0.2",
-    "vite": "^8.3.3"
+    "vite": "^8.3.8"
   },
   "pnpm": {
     "overrides": {

@@ -516,6 +516,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/library-health/files/{file_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["post_admin_library_health_files__file_id"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/library-health/series": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_admin_library_health_series"];
+        put?: never;
+        post: operations["post_admin_library_health_series"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/logs": {
         parameters: {
             query?: never;
@@ -2832,6 +2864,11 @@ export interface components {
             name: string;
             scope: string;
         };
+        ApplySeriesRepair: {
+            /** Format: int64 */
+            bookId: number;
+            version: string;
+        };
         AttentionItem: {
             authors: string[];
             /** Format: int64 */
@@ -3104,6 +3141,8 @@ export interface components {
             page?: number | null;
             /** Format: int64 */
             pageSize?: number | null;
+            /** @description Full-text search with the same BookPage response as browsing. */
+            q?: string | null;
             series?: string | null;
             sort?: string | null;
             subject?: string | null;
@@ -3130,6 +3169,8 @@ export interface components {
             format: string;
             position: components["schemas"]["BrowserPosition"] | null;
             sha256: string;
+            /** Format: int64 */
+            userId: number;
         };
         BuildIdentity: {
             /** Format: int64 */
@@ -3359,6 +3400,14 @@ export interface components {
             provider?: string | null;
             size?: string | null;
             title?: string | null;
+        };
+        CoverQuery: {
+            /**
+             * Format: uint32
+             * @description Preferred raster width in pixels. Omit for the original artwork.
+             *      Supported widths are 160, 320 and 640.
+             */
+            width?: number | null;
         };
         CreateAcquisition: {
             /** @description Overrides the profile default for this new acquisition only. */
@@ -3809,6 +3858,17 @@ export interface components {
             /** Format: int64 */
             size: number;
         };
+        FileIssue: {
+            /** Format: int64 */
+            bookId: number;
+            deleteScope: string | null;
+            /** Format: int64 */
+            fileId: number;
+            path: string;
+            replacementSha256: string | null;
+            replacementTitle: string | null;
+            title: string;
+        };
         FileOption: {
             format: string;
             /** Format: uint */
@@ -3961,6 +4021,7 @@ export interface components {
         LibraryHealth: {
             /** Format: int64 */
             books: number;
+            fileIssues: components["schemas"]["FileIssue"][];
             /** Format: int64 */
             files: number;
             /** Format: int64 */
@@ -4100,6 +4161,8 @@ export interface components {
             id: number;
             kind: string;
             read: boolean;
+            /** Format: int64 */
+            requestId: number | null;
             title: string;
         };
         NotificationsResponse: {
@@ -4139,6 +4202,13 @@ export interface components {
         };
         PreferenceUpdate: {
             preference?: string | null;
+        };
+        PreviewQuery: {
+            /**
+             * Format: int64
+             * @default 0
+             */
+            after: number;
         };
         /**
          * @description IDs of the bundled, age-neutral Bokhylle profile marks.
@@ -4205,6 +4275,11 @@ export interface components {
             epubFileId: number | null;
             /** Format: double */
             percentage: number;
+            /**
+             * Format: int64
+             * @description The latest readable locator's own file, when it can be identified.
+             */
+            resumeFileId: number | null;
             source: string;
             /** Format: int64 */
             updatedAt: number;
@@ -4348,6 +4423,12 @@ export interface components {
             q?: string | null;
             type?: string | null;
         };
+        Resolution: {
+            action: components["schemas"]["ResolutionAction"];
+            sha256: string;
+        };
+        /** @enum {string} */
+        ResolutionAction: "revision" | "separate";
         RestartChange: {
             key: string;
             label: string;
@@ -4411,6 +4492,11 @@ export interface components {
             expectedExternalRevision: number;
             /** Format: int64 */
             expectedRevision: number;
+            /**
+             * Format: int64
+             * @description A queued save may outlive its tab's active profile.
+             */
+            expectedUserId?: number | null;
             externalLocator?: string | null;
             locator: string;
             /** Format: double */
@@ -4424,6 +4510,8 @@ export interface components {
             error: string | null;
             /** Format: int64 */
             finishedAt: number | null;
+            /** @description Only the admin status response exposes the configured server path. */
+            libraryFolder: string | null;
             running: boolean;
             /** Format: int64 */
             startedAt: number | null;
@@ -4440,6 +4528,10 @@ export interface components {
             filesFound: number;
             /** Format: uint */
             indexed: number;
+            /** Format: uint */
+            moved: number;
+            /** Format: uint */
+            needsReview: number;
             /** Format: uint */
             skipped: number;
             /** Format: uint */
@@ -4549,6 +4641,15 @@ export interface components {
             sortName: string | null;
             volumes: components["schemas"]["BookSummary"][];
         };
+        SeriesPreview: {
+            changes: components["schemas"]["SeriesRepair"][];
+            /** Format: uint */
+            checked: number;
+            /** Format: int64 */
+            nextAfter: number | null;
+            /** Format: uint */
+            unreadable: number;
+        };
         SeriesReading: {
             current: components["schemas"]["SeriesCurrent"] | null;
             finishedBookIds: number[];
@@ -4564,6 +4665,14 @@ export interface components {
             name: string;
             sortName: string | null;
         };
+        SeriesRepair: {
+            after: components["schemas"]["SeriesValues"];
+            before: components["schemas"]["SeriesValues"];
+            /** Format: int64 */
+            bookId: number;
+            title: string;
+            version: string;
+        };
         SeriesSummary: {
             /** Format: int64 */
             addedAt: number;
@@ -4577,6 +4686,10 @@ export interface components {
             /** Format: int64 */
             volumeCount: number;
         };
+        SeriesValues: {
+            name: string | null;
+            number: string | null;
+        };
         ServerStatus: {
             build: components["schemas"]["BuildIdentity"];
             databaseOk: boolean;
@@ -4589,9 +4702,13 @@ export interface components {
         };
         SetBookCompletion: {
             completed: boolean;
+            /** Format: int64 */
+            expectedUserId?: number | null;
         };
         SetReadingDirection: {
             direction?: components["schemas"]["ReadingDirection"] | null;
+            /** Format: int64 */
+            expectedUserId?: number | null;
         };
         SettingUpdateResponse: components["schemas"]["SecretConfigured"] | string | boolean | number;
         SettingsResponse: {
@@ -6671,6 +6788,155 @@ export interface operations {
             };
         };
     };
+    post_admin_library_health_files__file_id: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                file_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Resolution"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": number;
+                };
+            };
+            /** @description API error. The HTTP status and `code` identify the failure. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description API error. The HTTP status and `code` identify the failure. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description API error. The HTTP status and `code` identify the failure. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_admin_library_health_series: {
+        parameters: {
+            query?: {
+                after?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SeriesPreview"];
+                };
+            };
+            /** @description API error. The HTTP status and `code` identify the failure. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description API error. The HTTP status and `code` identify the failure. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description API error. The HTTP status and `code` identify the failure. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    post_admin_library_health_series: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApplySeriesRepair"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description API error. The HTTP status and `code` identify the failure. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description API error. The HTTP status and `code` identify the failure. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description API error. The HTTP status and `code` identify the failure. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     get_admin_logs: {
         parameters: {
             query?: {
@@ -8584,6 +8850,8 @@ export interface operations {
                 missing?: string;
                 page?: number;
                 pageSize?: number;
+                /** @description Full-text search with the same BookPage response as browsing. */
+                q?: string;
                 series?: string;
                 sort?: string;
                 subject?: string;
@@ -9758,7 +10026,13 @@ export interface operations {
     };
     get_books__id__cover: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description Preferred raster width in pixels. Omit for the original artwork.
+                 *      Supported widths are 160, 320 and 640.
+                 */
+                width?: number;
+            };
             header?: never;
             path: {
                 id: number;

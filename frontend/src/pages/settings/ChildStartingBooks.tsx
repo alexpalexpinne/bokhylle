@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { ApiError } from '../../api/client'
-import { type BookSummary, coverUrl, fetchBooks, searchBooks } from '../../api/library'
+import { type BookSummary, coverUrl, fetchBooks } from '../../api/library'
 import { BookCover } from '../../components/BookCover'
 import { Button } from '../../components/ui/Button'
 import { Input } from '../../components/ui/Field'
@@ -23,9 +23,7 @@ export function ChildStartingBooks({ selected, onChange, disabled = false }: {
   useEffect(() => {
     let cancelled = false
     const timer = setTimeout(() => {
-      const request = trimmed
-        ? searchBooks(trimmed, { mine: false }).then((items) => ({ items, total: items.length }))
-        : fetchBooks('title', page, 24, { mine: false })
+      const request = fetchBooks('title', page, 24, { mine: false, q: trimmed })
       request.then(({ items, total }) => {
         if (!cancelled) setResults({ key, items, total, error: null })
       }).catch((error: unknown) => {
@@ -83,7 +81,7 @@ export function ChildStartingBooks({ selected, onChange, disabled = false }: {
           ))}
         </ul>
       )}
-      {!trimmed && current && current.total > 24 && (
+      {current && current.total > 24 && (
         <div className="flex items-center justify-between">
           <Button variant="ghost" size="sm" disabled={disabled || page === 1} onClick={() => setPage((value) => value - 1)}>Previous</Button>
           <span className="text-xs text-ink-muted">Page {page} of {Math.ceil(current.total / 24)}</span>

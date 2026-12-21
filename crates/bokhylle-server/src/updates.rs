@@ -694,7 +694,7 @@ pub async fn list(state: &AppState, user_id: i64) -> Result<UpdatesResponse, App
         "SELECT b.id, b.title
          FROM books b
          WHERE {visibility} AND b.created_at > unixepoch() - 14 * 24 * 3600
-           AND EXISTS (SELECT 1 FROM book_files f
+           AND EXISTS (SELECT 1 FROM available_book_files f
                        JOIN editions e ON e.id = f.edition_id
                        WHERE e.book_id = b.id)
          ORDER BY b.created_at DESC

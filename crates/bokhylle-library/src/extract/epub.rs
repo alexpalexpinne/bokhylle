@@ -1,3 +1,5 @@
+mod series;
+
 use std::io::Read;
 use std::path::Path;
 
@@ -53,6 +55,7 @@ pub(crate) fn extract_with_filename(
     let opf = Document::parse(&opf_text)?;
 
     let mut metadata = ExtractedMetadata::default();
+    (metadata.series, metadata.series_number) = series::read(&opf);
     let mut cover_id: Option<String> = None;
     let mut items: Vec<ManifestItem> = Vec::new();
 
@@ -98,29 +101,8 @@ pub(crate) fn extract_with_filename(
                     metadata.description = text_of(&node);
                 }
             }
-            "meta" => {
-                let name = node.attribute("name");
-                let property = node.attribute("property");
-                let content = node.attribute("content");
-
-                match (name, property) {
-                    (Some("cover"), _) => {
-                        cover_id = content.map(str::to_string);
-                    }
-                    (Some("calibre:series"), _) => {
-                        metadata.series = content.map(str::to_string);
-                    }
-                    (Some("calibre:series_index"), _) => {
-                        metadata.series_number = content.map(str::to_string);
-                    }
-                    (_, Some("belongs-to-collection")) => {
-                        metadata.series = text_of(&node);
-                    }
-                    (_, Some("group-position")) => {
-                        metadata.series_number = text_of(&node);
-                    }
-                    _ => {}
-                }
+            "meta" if node.attribute("name") == Some("cover") => {
+                cover_id = node.attribute("content").map(str::to_string);
             }
             "item" => {
                 items.push(ManifestItem {

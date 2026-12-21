@@ -8,6 +8,7 @@ use serde_json::Value;
 use crate::AppState;
 use crate::auth::{AdminUser, Role};
 use crate::error::AppError;
+use crate::library::series_repair;
 use crate::services::reader::ReadingDirection;
 use crate::settings;
 
@@ -243,6 +244,34 @@ pub async fn library_health(
 ) -> Result<Json<crate::library::queries::LibraryHealth>, AppError> {
     Ok(Json(
         crate::library::queries::library_health(&state.db).await?,
+    ))
+}
+
+pub async fn preview_series(
+    _admin: AdminUser,
+    State(state): State<AppState>,
+    Query(query): Query<series_repair::PreviewQuery>,
+) -> Result<Json<series_repair::SeriesPreview>, AppError> {
+    Ok(Json(series_repair::preview(&state, query).await?))
+}
+
+pub async fn repair_series(
+    _admin: AdminUser,
+    State(state): State<AppState>,
+    Json(change): Json<series_repair::ApplySeriesRepair>,
+) -> Result<StatusCode, AppError> {
+    series_repair::apply(&state, change).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn resolve_file(
+    admin: AdminUser,
+    State(state): State<AppState>,
+    Path(file_id): Path<i64>,
+    Json(request): Json<crate::library::reconcile::Resolution>,
+) -> Result<Json<i64>, AppError> {
+    Ok(Json(
+        crate::library::reconcile::resolve(&state, admin.0.id, file_id, request).await?,
     ))
 }
 
@@ -730,56 +759,7 @@ pub async fn delete_book(
     State(state): State<AppState>,
     Path(id): Path<i64>,
 ) -> Result<StatusCode, AppError> {
-    let paths: Vec<String> = sqlx::query_scalar(
-        "SELECT f.path FROM book_files f
-         JOIN editions e ON e.id = f.edition_id
-         WHERE e.book_id = ?",
-    )
-    .bind(id)
-    .fetch_all(&state.db)
-    .await?;
-
-    let cover_path: Option<String> =
-        sqlx::query_scalar("SELECT cover_path FROM books WHERE id = ?")
-            .bind(id)
-            .fetch_optional(&state.db)
-            .await?
-            .flatten();
-
-    let mut transaction = state.db.begin().await?;
-    sqlx::query("DELETE FROM books_fts WHERE rowid = ?")
-        .bind(id)
-        .execute(&mut *transaction)
-        .await?;
-    let result = sqlx::query("DELETE FROM books WHERE id = ?")
-        .bind(id)
-        .execute(&mut *transaction)
-        .await?;
-    transaction.commit().await?;
-
-    if result.rows_affected() == 0 {
-        return Err(AppError::NotFound("book not found".to_string()));
-    }
-
-    for path in paths {
-        if let Err(error) = tokio::fs::remove_file(&path).await {
-            tracing::warn!(%error, %path, "admin.book.file_remove_failed");
-        }
-    }
-
-    if let Some(cover_path) = cover_path {
-        let referenced: i64 = sqlx::query_scalar("SELECT count(*) FROM books WHERE cover_path = ?")
-            .bind(&cover_path)
-            .fetch_one(&state.db)
-            .await?;
-        if referenced == 0
-            && let Err(error) = tokio::fs::remove_file(&cover_path).await
-        {
-            tracing::warn!(%error, %cover_path, "admin.book.cover_remove_failed");
-        }
-    }
-
-    tracing::info!(book_id = id, "admin.book.deleted");
+    crate::services::library_files::delete(&state, id, None).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -788,30 +768,7 @@ pub async fn delete_book_file(
     State(state): State<AppState>,
     Path((book_id, file_id)): Path<(i64, i64)>,
 ) -> Result<StatusCode, AppError> {
-    let path: Option<String> = sqlx::query_scalar(
-        "SELECT f.path FROM book_files f
-         JOIN editions e ON e.id = f.edition_id
-         WHERE f.id = ? AND e.book_id = ?",
-    )
-    .bind(file_id)
-    .bind(book_id)
-    .fetch_optional(&state.db)
-    .await?;
-
-    let Some(path) = path else {
-        return Err(AppError::NotFound("file not found".to_string()));
-    };
-
-    sqlx::query("DELETE FROM book_files WHERE id = ?")
-        .bind(file_id)
-        .execute(&state.db)
-        .await?;
-
-    if let Err(error) = tokio::fs::remove_file(&path).await {
-        tracing::warn!(%error, %path, "admin.file.remove_failed");
-    }
-
-    tracing::info!(book_id, file_id, "admin.book_file.deleted");
+    crate::services::library_files::delete(&state, book_id, Some(file_id)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

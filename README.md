@@ -8,11 +8,15 @@
   <img src="https://img.shields.io/badge/status-public%20beta-56624a" alt="Public beta">
 </p>
 
-Bokhylle is a self-hosted book library for your household. Keep your EPUB, PDF, and CBZ files in one household collection, choose which books to share, and give each reader a private personal shelf. Discover your next book, read in the browser, or send it to your reading device.
+**One library at home. A shelf for each reader.** Bokhylle is a self-hosted household library. Read your EPUBs, PDFs and comics in the browser. Choose what to share and which books your children can open.
 
 <p align="center">
-  <a href="https://demo.bokhylle.com">Try the demo</a> · <a href="#start-with-docker-compose">Install with Docker Compose</a> · <a href="https://bokhylle.com">Visit the website</a>
+  <a href="https://demo.bokhylle.com">Explore the demo</a> · <a href="#start-with-docker-compose">Install with Docker Compose</a> · <a href="https://bokhylle.com">Visit the website</a>
 </p>
+
+**Try it with a child profile.** Enter the demo as **Adult reader**, approve *Black Beauty* from the bell, then switch to **Child reader** and open it. The demo uses 26 sample classics and simulates acquisition and delivery. Visitor changes are temporary.
+
+**Open your own first book.** [Start the server](#start-with-docker-compose), put one EPUB, PDF or CBZ in `data/library`, choose **Scan library**, then **Read in Bokhylle**. You can set up discovery sources and reader delivery later.
 
 <p align="center">
   <img src="docs/media/home-desktop.png" alt="Bokhylle Home in Paper, featuring a classic and varied recommendations from the isolated demo library" width="100%">
@@ -22,14 +26,12 @@ The previews show the isolated demo's selected classics and their covers from [S
 
 ## A library for everyone at home
 
-- **One collection, personal shelves.** Each adult chooses private or shared books, with an account default and controls for individual or selected titles. Personal shelves and reading progress stay private.
-- **Discover something you want to read.** Home opens with local books and saved suggestions, with fresh catalogue picks prepared in the background for your next visit. Suggestions draw on your shelf, likes, reading interests, and followed authors, with varied authors and subjects. Explore more opens a personalized shelf with reading-interest filters. Like, mark Not for me, or set a suggestion aside; rejected books can be restored from Profile. Equivalent subject tags count once, and recently seen suggestions gently give way to other books. Search the household collection or the public catalogue, and request a missing book.
-- **Choose what to download.** Adults who can get books choose a download preference: let Bokhylle pick, or see available versions when opening a book and select a file before pressing Get. Find another version under More keeps existing files and reading progress.
-- **Read wherever you prefer.** Open EPUB, PDF, and CBZ in the browser with saved progress. Download a file, send it to an email-capable reader, or connect a reading app through OPDS or KOReader sync. Get & send lets you set up a reader before starting the download.
-- **Give children their own shelves.** Adults choose their books and decide whether they can search or explore for more. Children read from their assigned shelves; requests need adult approval. Public catalogue search is not age filtered.
-- **Keep a useful catalogue.** Group comics and manga by series and reading order. Review imports and correct book details; your corrections survive later scans and metadata refreshes.
-- **Keep a series moving.** Mark a volume finished to see its next available volume on Home, or search for a missing volume when the order is clear.
-- **Connect an AI assistant.** Use [MCP](#connect-an-assistant-with-mcp) to search books, explore your shelf, and get or send books through a compatible assistant.
+- **Keep a personal shelf.** Share a book or keep it private. Each reader has their own interests, likes, progress and suggestions on Home.
+- **Choose books for children.** Assign titles and decide who can browse or request more. Public catalogue search is not age filtered.
+- **Find your place.** Search the whole collection, return to the same filter choices and continue the exact edition you started.
+- **Read your way.** Read in a browser, download a file, send to an email-capable reader or connect an app via OPDS or KOReader sync.
+- **Follow a series.** Mark a volume finished to see what's next. Review questionable imports and correct series order without editing files.
+- **Add optional services.** [Discover and request books](docs/getting-started.md#discover-and-personalise), [choose a version](docs/getting-started.md#choose-a-download-version), or [connect an assistant](#connect-an-assistant-with-mcp).
 
 <details>
 <summary>See the library and browser reader</summary>
@@ -50,9 +52,23 @@ The previews show the isolated demo's selected classics and their covers from [S
 </details>
 
 <details>
+<summary>See the demo profile picker</summary>
+
+The isolated demo offers an Adult reader with an owl profile mark and a Child
+reader with a fox. Choose either without a password. The same mark stays with
+the sample account after entering or switching profiles.
+
+<p align="center">
+  <img src="docs/media/demo-entry-desktop.png" alt="The demo's adult and child reader choices with their owl and fox profile marks" width="100%">
+</p>
+
+</details>
+
+<details>
 <summary>See how household sharing works</summary>
 
-The website and Help include an interactive example household. Choose an adult
+The website and Help include an interactive example household; Help also
+shows it as a drawing. Choose an adult
 or child to compare available books with their personal shelf. The example uses
 fictional profiles and books.
 
@@ -65,14 +81,7 @@ fictional profiles and books.
 <details>
 <summary>See the book page</summary>
 
-Read in Bokhylle or send the selected file to your reader. Its sharing marker
-stays visible at the header’s top right; owners can open it to change sharing.
-Download and occasional actions are under More. Mobile uses icons for Shelf,
-Like and More across a full-width toolbar; desktop keeps their labels together.
-Subjects keep their small uppercase styling below the book's metadata, with a
-compact expansion control and a full-width row on mobile. Pending downloads show their status
-and let the requester schedule a send to a chosen reader.
-This example book is fictional.
+Choose an edition, read in Bokhylle or send it to your reader. Use **More** to download the file. Book owners can change sharing from the book page. While a download is in progress, the requester can schedule a send to their reader. The books in these examples are fictional.
 
 <p align="center">
   <img src="docs/media/book-detail-desktop.png" alt="A downloaded fictional book with reading actions and a quiet sharing status" width="100%">
@@ -94,8 +103,7 @@ Review the proposed copy and use Change version for alternatives. These previews
   <img src="docs/media/version-choices-desktop.png" alt="A compact proposed version of a fictional book with Change version for alternatives" width="100%">
 </p>
 
-The alternatives open in a separate picker; choosing a file returns to the book
-before Get starts downloading.
+Choose a file to return to the book, then select **Get** to start the download.
 
 <p align="center">
   <img src="docs/media/version-picker-desktop.png" alt="A separate picker with matching versions and labelled possible matches" width="100%">
@@ -116,11 +124,9 @@ readers are available in Profile.
 
 ## Start with your books
 
-Place books in your library directory and scan them, or use a watch folder for new files. Bokhylle runs as one Rust server serving the web app, with SQLite for the catalogue and user state. Your book files stay in the configured library directory.
+One Rust server serves the app and its API. SQLite stores metadata, accounts and reading state. Your books stay in the configured library directory. You can also import from a watch folder or [connect other services](docs/getting-started.md#optional-acquisition-services).
 
-You can add sources and readers as you need them: direct download links, OPDS catalogues, email delivery, or optional torrent and Usenet services. Setup and supported connections are covered in [Getting started](docs/getting-started.md).
-
-The [public demo](https://demo.bokhylle.com) lets you try adult and child views with 26 selected classics, without creating an account. Reading and shelves work with the prepared books; acquisition and delivery are simulated. Visitor changes are temporary. You can also [run the demo locally](demo/README.md).
+The [local demo guide](demo/README.md) explains how to run the sample installation in isolation.
 
 ## Connect an assistant with MCP
 
@@ -149,7 +155,7 @@ docker compose -f compose.yaml -f compose.image.yaml pull bokhylle
 docker compose -f compose.yaml -f compose.image.yaml up -d --no-build bokhylle
 ```
 
-Open [localhost:8080](http://localhost:8080) on the host, sign in as the administrator, place EPUB, PDF, or CBZ files in `data/library`, and run **Scan library** from Settings → Library. You can add the optional acquisition services later.
+Open [localhost:8080](http://localhost:8080) on the host and sign in as the administrator. Put an EPUB, PDF or CBZ in `data/library`. Choose **Scan library** during setup or in **Settings → Library**, then open the book. For the published v0.5.1 image, use **Settings → Library**. This branch includes the first-book walkthrough.
 
 The Compose defaults are intended for a trusted local network. For access outside your LAN, use an HTTPS reverse proxy and set `BOKHYLLE_SECURE_COOKIES=true`. See [Getting started](docs/getting-started.md) for volume permissions, integrations, and network setup, and [Operations](docs/operations.md) for backups, restores, and updates. Administrators can use **Settings → Server** to check build and storage health, configure database backups, see available releases, and copy diagnostics. The [documentation index](docs/README.md) links the other guides.
 

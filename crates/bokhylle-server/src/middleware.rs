@@ -55,7 +55,12 @@ pub async fn cache_headers(request: Request, next: Next) -> Response {
     let mut response = next.run(request).await;
 
     if response.status().is_success() && !path.starts_with("/api/") {
-        let value = if path.starts_with("/assets/") {
+        let value = if matches!(path.as_str(), "/opds" | "/users/auth" | "/users/create")
+            || path.starts_with("/opds/")
+            || path.starts_with("/syncs/")
+        {
+            HeaderValue::from_static("private, no-store")
+        } else if path.starts_with("/assets/") {
             HeaderValue::from_static("public, max-age=31536000, immutable")
         } else {
             HeaderValue::from_static("no-cache")

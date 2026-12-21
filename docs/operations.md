@@ -29,7 +29,7 @@ assignments and independent owners retain their access. Restore the backup with
 the previous image if rolling back; do not run an older image against the migrated
 database.
 
-Version 0.3.2 upgrades 0.1.0, 0.2.0, 0.3.0, and 0.3.1 installations in place. Back up
+Version 0.3.1 upgrades 0.1.0, 0.2.0, and 0.3.0 installations in place. Back up
 config and library first. Migration `0008_catalogue_covers.sql` retains the
 catalogue artwork identity when a title becomes a local book, including matching
 artwork already present in the metadata cache. Missing automatic covers can be
@@ -52,6 +52,25 @@ series continuations remain limited to assigned books, and current sharing is
 rechecked before feedback or Undo. Restore the pre-upgrade config and library
 backup with the previous image to roll back; do not start an older image with
 the migrated database.
+
+## Library maintenance
+
+Back up config and library together before upgrading. Migrations 0013 through 0015 add file review, import finalization, request links and checksums for delivery retries. The first scan may need to read existing files to establish their identity. Older unlinked request alerts retain their previous read state.
+
+Use **Settings → Library** to scan files and check the result. If a library mount is missing, reconnect it before taking further action. A scan keeps missing file records. Moving an unchanged book within the library can retain its file ID and saved places when the old path is gone and there is a single unambiguous match.
+
+Opening a book checks its file identity. A changed file can be refused even before a scan. Scanning lists changed files for review and pauses access to them. Restore the original and rescan, or check the replacement and choose one of these actions.
+
+- **Review as a revision** keeps the book and its readers, including assigned children. Only accept a matching edition of the same work. Old file positions cannot be used for different bytes. Manual corrections stay in place.
+- **Index separately** creates a new private book on the administrator’s shelf. The old book retains its other files and shelf entries. Decide separately who should have access to the new book.
+
+A personal shelf change leaves files in place. Administrative deletion affects the whole household. If a delete fails after it starts, check storage access and any in-progress jobs. The remaining files stay unavailable until you resolve the error and retry the original deletion in **Settings → Library**. If the path now contains different bytes, move them to safety before retrying. While a whole-book deletion is incomplete, a scan leaves new editions of that book alone and reports an error. Retry the deletion, then scan again to index the new files.
+
+For older imports, choose **Preview series corrections** to compare EPUB metadata with existing automatic series links. Select the changes to apply. The preview skips manual links, renamed series and unverifiable sources. It leaves the EPUB files untouched.
+
+After an interrupted acquisition, Bokhylle checks the recorded library target before returning to the download source. A verified copy can finish even when its source is gone. Keep the library and downloads mounted during recovery. For imports already marked failed on an older version, retry the acquisition in Activity. When a placement record survives, the retry checks it first. If a copy cannot be identified safely, review the acquisition in Activity. Ignoring the review releases the recorded target and leaves the files on disk.
+
+A failed reader delivery can be retried only while the same file is available to the recipient. If an administrator has accepted a revision, start a new send from the book instead. After an interrupted send, check the reader before retrying because the mail server may already have accepted the message.
 
 ## Server administration
 
@@ -177,6 +196,17 @@ arguments report unavailable commit metadata. `SOURCE_DATE_EPOCH` can supply a
 reproducible build timestamp for Rust builds; the Dockerfile accepts an explicit
 Unix timestamp as `BOKHYLLE_BUILD_TIME`.
 
+### Updating from 0.5.1 to this source build
+
+[Make a full backup](#make-a-full-portable-backup) before starting the new server.
+It applies migrations 0013–0015 automatically. Keep the library and downloads
+mounted, run a scan, then check [Library maintenance](#library-maintenance) for
+any replacements or interrupted imports. An interrupted reader delivery needs
+a manual retry. Check whether it arrived before sending again.
+
+To roll back, restore the pre-upgrade config and library with the previous
+version. Keep the upgraded database with the new server.
+
 ### Updating to 0.5.1
 
 This release has no database schema migration or configuration change. It fixes
@@ -226,7 +256,7 @@ docker compose logs --tail=100 bokhylle
 - **Book missing from the catalogue:** check file format and permissions, then run Scan library in Settings → Library. Review Library health for missing files or metadata.
 - **Acquisition stalled:** inspect Activity and Admin Needs Attention. Use **Check now** in Settings → Getting books for the configured Prowlarr, Torznab, or Newznab source and its qBittorrent or SABnzbd client. Confirm **Active source** points to the intended indexer. A SABnzbd completed path must resolve inside Bokhylle's downloads directory; changing a mount without matching the client's reported path prevents import.
 - **SABnzbd submission uncertain:** Bokhylle records each attempt before sending it and looks for its unique name in SABnzbd's queue and history after a timeout or restart. It waits up to ten minutes before reporting an unrecovered submission. Check SABnzbd before using **Try again**; an explicit retry starts a fresh attempt. Cancellation is retried after restart, including jobs already in postprocessing, and leaves completed files under SABnzbd's control.
-- **Watch folder file remains:** enable the watcher in Settings → Getting books → Imports, wait 30 seconds after the final write, and check that the server can read the folder. Only top-level EPUB, PDF, and CBZ files are considered. Invalid files move to `review`; the Import folder panel shows pending imports, cleanup, review counts, and the latest placement error. Stale unjournaled watcher staging files are reconciled after one hour. Do not point the folder into the library or downloads tree.
+- **Watch folder file remains:** enable the watcher in Settings → Getting books → Imports, wait 30 seconds after the final write, and check that the server can read the folder. Only top-level EPUB, PDF, and CBZ files are considered. Invalid files move to `review`; the Import folder panel shows pending imports, cleanup, review counts, and the latest placement error. Cleanup verifies the indexed library copy, including after a restart. If the library copy is missing or changed, keep the incoming and staged files, restore the original library copy, then scan again. The watcher retries pending cleanup even when new imports are disabled. Stale unjournaled watcher staging files are reconciled after one hour. Do not point the folder into the library or downloads tree.
 - **Direct link failed:** inspect Activity for the download or import error. The URL must return a supported book file within 512 MiB; a web page, blocked destination, wrong format, or expired link needs a fresh URL. OPDS catalogues are managed from Discover → Browse catalogues.
 - **Download not imported:** verify the download client reports a path under the container's `/downloads` mount. Paths outside it are rejected.
 - **Integration secret lost after restore:** confirm which backup type was used. Admin downloads intentionally omit secret settings and private NZB submission URLs; scheduled backups preserve them. Reconfigure the integrations after restoring an admin download. Existing SABnzbd jobs can still be recovered by their saved id or name; an unsubmitted NZB needs **Try again** to select a fresh release.

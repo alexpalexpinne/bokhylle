@@ -126,13 +126,13 @@ pub async fn list(
         "SELECT b.id, b.title, b.series AS legacy_series_text, b.series_id,
                 s.name AS series_name, b.series_number, b.series_sort_order,
                 b.publication_kind, b.reading_direction, b.classification_reviewed_at,
-                (SELECT f.path FROM book_files f JOIN editions e ON e.id = f.edition_id
+                (SELECT f.path FROM available_book_files f JOIN editions e ON e.id = f.edition_id
                  WHERE e.book_id = b.id ORDER BY f.id LIMIT 1) AS file_path,
-                (SELECT f.format FROM book_files f JOIN editions e ON e.id = f.edition_id
+                (SELECT f.format FROM available_book_files f JOIN editions e ON e.id = f.edition_id
                  WHERE e.book_id = b.id ORDER BY f.id LIMIT 1) AS format
          FROM books b LEFT JOIN series s ON s.id = b.series_id
          WHERE (? = 0 OR b.classification_reviewed_at IS NULL)
-           AND EXISTS (SELECT 1 FROM editions e JOIN book_files f ON f.edition_id = e.id
+           AND EXISTS (SELECT 1 FROM editions e JOIN available_book_files f ON f.edition_id = e.id
                        WHERE e.book_id = b.id)
          ORDER BY b.created_at DESC, b.id DESC",
     )
@@ -383,7 +383,7 @@ pub async fn apply_batch(
     for decision in &body.decisions {
         let current: Option<Option<i64>> = sqlx::query_scalar(
             "SELECT classification_reviewed_at FROM books b WHERE id = ?
-             AND EXISTS (SELECT 1 FROM editions e JOIN book_files f ON f.edition_id = e.id
+             AND EXISTS (SELECT 1 FROM editions e JOIN available_book_files f ON f.edition_id = e.id
                          WHERE e.book_id = b.id)",
         )
         .bind(decision.book_id)

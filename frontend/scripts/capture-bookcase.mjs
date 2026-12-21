@@ -1,4 +1,5 @@
-// Capture only the fictional illustration on the local public website.
+// Capture only the fictional illustration on the local public website. The
+// website hides the drawing; the README preview keeps it.
 import { chromium } from 'playwright-core'
 import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -10,6 +11,9 @@ const browser = await chromium.launch({ executablePath: chrome, args: ['--no-san
 try {
   for (const [size, width] of [['desktop', 1440], ['mobile', 390]]) {
     const page = await browser.newPage({ viewport: { width, height: 1000 }, reducedMotion: 'reduce' })
+    await page.addInitScript(() => document.addEventListener('DOMContentLoaded', () => {
+      document.querySelector('[data-household-bookcase]')?.removeAttribute('data-drawing')
+    }))
     await page.goto(base, { waitUntil: 'networkidle' })
     const host = page.locator('[data-household-bookcase]')
     await host.scrollIntoViewIfNeeded()

@@ -33,9 +33,6 @@ export default async function searchStates(page, { base }) {
     } else if (path === '/api/books') {
       await new Promise((resolve) => setTimeout(resolve, 700))
       body = { items: [], total: 0, page: 1, pageSize: 24, letters: [] }
-    } else if (path === '/api/books/search') {
-      await new Promise((resolve) => setTimeout(resolve, 700))
-      body = []
     } else if (path === '/api/authors/77') {
       body = { id: 77, name: 'Delayed Author', books: [] }
     } else if (path === '/api/authors/77/profile') {
@@ -77,9 +74,16 @@ export default async function searchStates(page, { base }) {
   await page.goto(`${base}/library`, { waitUntil: 'domcontentloaded' })
   await page.getByText('Loading your library…').waitFor()
   expect((await page.locator('.animate-pulse').count()) === 0, 'an unknown or empty shelf must not show six ghost books')
-  await page.getByText('Nothing here yet.').waitFor()
+  await page.getByText('The household library is empty').waitFor()
+  expect(await page.getByText('Ask an administrator to add a book to the library.').isVisible(), 'an empty adult shelf explains who can add files')
+  const search = page.waitForRequest((request) => {
+    const url = new URL(request.url())
+    return url.pathname === '/api/books' && url.searchParams.get('q') === 'missing'
+  })
   await page.getByRole('textbox', { name: 'Search your shelf' }).fill('missing')
   await page.getByText('Searching your library…').waitFor()
   expect((await page.locator('.animate-pulse').count()) === 0, 'empty-shelf search must not show ghost books')
-  await page.getByText('Nothing here yet.').waitFor()
+  await search
+  await page.getByText('No matching books').waitFor()
+  expect(await page.getByText(/No books match “missing”/).isVisible(), 'an empty result is distinguished from an empty library')
 }

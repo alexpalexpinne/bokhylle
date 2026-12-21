@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- Guide new administrators from an empty library to the first page of a local book. Show scan progress, folder guidance and a direct Read action. Put the current book and its latest saved place first on Home.
+- Keep reading during temporary save failures, retry the newest page on navigation and offer a choice when two readers disagree. Make Display, restart and completion reachable on small screens and fit comics to the available space.
+- Keep Library scope, filters, pagination and position when opening a book and going back. Restore permitted destinations after sign-in. Show all matching books, including results beyond the first 50.
+- Preserve file IDs for unambiguous moves. Pause access to replacements until an administrator reviews them. Report incomplete file deletions in Settings → Library and allow retry after fixing storage access.
+- Recover interrupted imports from a verified library copy even when the source has moved. Keep deliveries tied to the selected file and verify the library copy before watch-folder cleanup.
+- Read explicit EPUB series metadata and offer a preview of corrections for earlier automatic links. Preserve manual assignments.
+- Resolve the matching notification when an adult decides a request. Clarify the difference between household availability, approval, acquisition and simulated demo delivery.
+- Speed up broad searches and Home suggestions, serve smaller cover images, and load reader code by file format. Update Rust and frontend dependencies and refresh the verified demo editions and public previews.
+
+**Before upgrading**, back up config and library together. Migrations 0013–0015 run automatically. Allow time for the first scan to verify existing files. See [Library maintenance](docs/operations.md#library-maintenance) for review, retry and recovery steps.
+
 ## 0.5.1 — 2026-10-23
 
 - Filter unrelated Discover results before ranking, including cached and continuation pages. Match titles, authors, initials, series, subjects, and translated edition titles without letting short words match inside unrelated words.

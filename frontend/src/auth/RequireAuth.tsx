@@ -1,10 +1,10 @@
 import { Navigate, Outlet, useLocation } from 'react-router-dom'
 import { useAuth } from './useAuth'
-import { LoadingState } from '../components/ui/LoadingState'
+import { AppLoadingState } from '../components/ContentSkeletons'
 
 function Loading() {
   return (
-    <LoadingState label="Loading your profile…" className="flex min-h-dvh items-center justify-center" />
+    <AppLoadingState label="Loading your profile…" />
   )
 }
 
@@ -17,10 +17,11 @@ export function RequireAuth() {
   }
 
   if (!user) {
-    return <Navigate to="/login" replace state={{ from: location }} />
+    const { pathname, search, hash } = location
+    return <Navigate to="/login" replace state={{ from: { pathname, search, hash } }} />
   }
 
-  return <Outlet />
+  return <Outlet key={`${user.id}:${user.profileType}:${user.role}`} />
 }
 
 // Authors, activity and reader management belong to adults. Optional child

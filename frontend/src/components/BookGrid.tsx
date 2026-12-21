@@ -8,6 +8,7 @@ import { ShelfBookSkeleton } from './ShelfRail'
 type BookGridProps = {
   books: BookSummary[]
   loading?: boolean
+  emptyTitle?: string
   emptyMessage?: string
   emptyAction?: ReactNode
   skeletonCount?: number
@@ -26,6 +27,7 @@ export const bookGridClass =
 export function BookGrid({
   books,
   loading,
+  emptyTitle,
   emptyMessage,
   emptyAction,
   skeletonCount = 6,
@@ -53,7 +55,7 @@ export function BookGrid({
     return (
       <EmptyState
         className="mt-8"
-        title="Nothing here yet."
+        title={emptyTitle ?? 'Nothing here yet.'}
         message={emptyMessage ?? 'Books will appear here once they match.'}
         action={emptyAction}
       />

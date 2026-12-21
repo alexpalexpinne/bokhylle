@@ -1,7 +1,9 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { ApiError } from '../../api/client'
-import { fetchScanStatus, triggerScan } from '../../api/library'
+import { scanSummary, useLibraryScan } from '../../lib/useLibraryScan'
+import { FileReview } from './FileReview'
+import { SeriesReview } from './SeriesReview'
 import {
   type IntegrationHealth,
   type LibraryHealth,
@@ -16,25 +18,39 @@ import {
 } from '../../api/settings'
 import { Button } from '../../components/ui/Button'
 
-async function runLibraryScan(): Promise<string> {
-  await triggerScan()
+function useHealthCheck<T>(fetchStatus: () => Promise<T>, fallback: string) {
+  const [status, setStatus] = useState<T | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(true)
+  const [attempt, setAttempt] = useState(0)
 
-  for (let attempt = 0; attempt < 600; attempt += 1) {
-    const status = await fetchScanStatus()
-    if (!status.running) {
-      if (status.error) {
-        throw new Error(`Scan failed: ${status.error}`)
-      }
-      const summary = status.summary
-      if (summary) {
-        return `Scan finished: ${summary.filesFound} files, ${summary.indexed} added, ${summary.updated} updated, ${summary.duplicates} duplicates, ${summary.errors} errors`
-      }
-      return 'Scan finished'
-    }
-    await new Promise((resolve) => setTimeout(resolve, 1000))
+  useEffect(() => {
+    let active = true
+    fetchStatus()
+      .then((data) => { if (active) setStatus(data) })
+      .catch((caught) => { if (active) setError(caught instanceof ApiError ? caught.message : fallback) })
+      .finally(() => { if (active) setBusy(false) })
+    return () => { active = false }
+  }, [fetchStatus, fallback, attempt])
+
+  const check = () => {
+    setBusy(true)
+    setError(null)
+    setAttempt((value) => value + 1)
   }
+  return { status, busy, error, check }
+}
 
-  return 'Scan is still running'
+function acquisitionSummary(health: IntegrationHealth) {
+  const sources = [health.prowlarr, health.torznab, health.newznab]
+  const clients = [health.qbittorrent, health.sabnzbd]
+  const sourceReady = sources.some((item) => item?.configured && item.ok)
+  const clientReady = clients.some((item) => item?.configured && item.ok)
+  if ([...sources, ...clients].some((item) => item?.configured && !item.ok)) return 'A connection needs attention'
+  if (sourceReady && clientReady) return 'Search and downloads connected'
+  if (sourceReady) return 'Search connected · No download client'
+  if (clientReady) return 'Download client connected · No search source'
+  return 'Optional search and downloads are off'
 }
 
 function HealthRow({
@@ -106,14 +122,14 @@ export function SettingsOverview() {
       title: 'Library',
       to: '/settings/library',
       detail: library
-        ? `${library.books} books · ${library.missingFiles} files missing from disk`
+        ? `${library.books} ${library.books === 1 ? 'book' : 'books'} · ${library.missingFiles} missing files${library.fileIssues?.length ? ' · Review files' : ''}`
         : 'Checking library…',
     },
     {
       title: 'Getting books',
       to: '/settings/getting-books',
       detail: integrations
-        ? `Prowlarr: ${connectionState(integrations.prowlarr)} · Torznab: ${connectionState(integrations.torznab)} · Newznab: ${connectionState(integrations.newznab)} · qBittorrent: ${connectionState(integrations.qbittorrent)} · SABnzbd: ${connectionState(integrations.sabnzbd)}`
+        ? acquisitionSummary(integrations)
         : 'Checking connections…',
     },
     {
@@ -151,27 +167,9 @@ export function SettingsOverview() {
 }
 
 export function GettingBooksConnections() {
-  const [health, setHealth] = useState<IntegrationHealth | null>(null)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const { status: health, busy, error, check } = useHealthCheck(fetchIntegrationHealth, 'Could not check integrations')
   const [testing, setTesting] = useState<'prowlarr' | 'torznab' | 'newznab' | 'qbittorrent' | 'sabnzbd' | null>(null)
   const [testResult, setTestResult] = useState<Record<string, string>>({})
-
-  async function check() {
-    setBusy(true)
-    setError(null)
-    try {
-      setHealth(await fetchIntegrationHealth())
-    } catch (caught) {
-      setError(caught instanceof ApiError ? caught.message : 'Could not check integrations')
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  useEffect(() => {
-    void check()
-  }, [])
 
   async function test(kind: 'prowlarr' | 'torznab' | 'newznab' | 'qbittorrent' | 'sabnzbd') {
     setTesting(kind)
@@ -182,7 +180,7 @@ export function GettingBooksConnections() {
         ...current,
         [kind]: result.version ? `Connected · ${result.version}` : 'Connected',
       }))
-      await check()
+      check()
     } catch (caught) {
       setTestResult((current) => ({
         ...current,
@@ -334,40 +332,8 @@ export function GettingBooksConnections() {
 }
 
 export function LibraryHealthPanel() {
-  const [health, setHealth] = useState<LibraryHealth | null>(null)
-  const [busy, setBusy] = useState(false)
-  const [scanning, setScanning] = useState(false)
-  const [notice, setNotice] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
-
-  async function check() {
-    setBusy(true)
-    setError(null)
-    try {
-      setHealth(await fetchLibraryHealth())
-    } catch (caught) {
-      setError(caught instanceof ApiError ? caught.message : 'Could not check the library')
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  useEffect(() => {
-    void check()
-  }, [])
-
-  async function scan() {
-    setScanning(true)
-    setNotice(null)
-    try {
-      setNotice(await runLibraryScan())
-      await check()
-    } catch (caught) {
-      setError(caught instanceof ApiError ? caught.message : 'Could not start the scan')
-    } finally {
-      setScanning(false)
-    }
-  }
+  const { status: health, busy, error, check } = useHealthCheck(fetchLibraryHealth, 'Could not check the library')
+  const scan = useLibraryScan(check)
 
   const gaps = health
     ? [
@@ -384,7 +350,7 @@ export function LibraryHealthPanel() {
           <h2 className="text-base font-semibold text-ink">Library health</h2>
           <p className="mt-0.5 text-xs text-ink-faint">
             {health
-              ? `${health.books} books and ${health.files} files indexed. Counts are actionable; nothing here is scored.`
+              ? `${health.books} ${health.books === 1 ? 'book' : 'books'} · ${health.files} ${health.files === 1 ? 'file' : 'files'} available`
               : 'Metadata and files an admin can fix. Administrators only.'}
           </p>
         </div>
@@ -392,8 +358,8 @@ export function LibraryHealthPanel() {
           <Button variant="secondary" size="sm" disabled={busy} onClick={() => void check()}>
             {busy ? 'Checking…' : 'Check now'}
           </Button>
-          <Button variant="secondary" size="sm" disabled={scanning} onClick={() => void scan()}>
-            {scanning ? 'Scanning…' : 'Scan library'}
+          <Button variant="secondary" size="sm" disabled={scan.scanning || scan.checking} onClick={() => void scan.start()}>
+            {scan.scanning ? 'Scanning…' : 'Scan library'}
           </Button>
         </div>
       </div>
@@ -401,7 +367,10 @@ export function LibraryHealthPanel() {
       {error && (
         <p className="mt-4 rounded-card bg-surface-2 px-3.5 py-2.5 text-sm text-danger">{error}</p>
       )}
-      {notice && <p className="mt-4 text-sm text-ink-soft">{notice}</p>}
+      {scan.folder && <p className="mt-3 text-xs text-ink-muted">Server folder <code className="break-all">{scan.folder}</code></p>}
+      {scan.error && <p role="alert" className="mt-3 text-sm text-danger">{scan.error}</p>}
+      {scan.completed && <p role="status" className="mt-4 text-sm text-ink-soft">{scanSummary(scan.completed)}</p>}
+      {health && <FileReview issues={health.fileIssues ?? []} refresh={check} />}
 
       {health && (
         <div className="mt-4" role="status" aria-live="polite">
@@ -421,7 +390,7 @@ export function LibraryHealthPanel() {
                 </span>
                 {gap.count > 0 && (
                   <Link
-                    to={`/library?missing=${gap.key}`}
+                    to={`/library?scope=household&missing=${gap.key}`}
                     className="text-xs font-medium text-accent transition-colors hover:text-accent-strong"
                   >
                     Show books
@@ -462,26 +431,13 @@ export function LibraryHealthPanel() {
           </div>
         </div>
       )}
+      {health && health.files > 0 && <SeriesReview />}
     </section>
   )
 }
 
 export function WatchFolderStatus() {
-  const [status, setStatus] = useState<Awaited<ReturnType<typeof fetchWatchStatus>> | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [busy, setBusy] = useState(false)
-  async function check() {
-    setBusy(true)
-    try {
-      setStatus(await fetchWatchStatus())
-      setError(null)
-    } catch (caught) {
-      setError(caught instanceof ApiError ? caught.message : 'Could not check the import folder')
-    } finally {
-      setBusy(false)
-    }
-  }
-  useEffect(() => { void check() }, [])
+  const { status, busy, error, check } = useHealthCheck(fetchWatchStatus, 'Could not check the import folder')
   return <section className="border-t border-line pt-5">
     <div className="flex flex-wrap items-center justify-between gap-3">
       <h2 className="font-display text-2xl text-ink">Import folder</h2>

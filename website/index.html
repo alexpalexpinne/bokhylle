@@ -5,13 +5,14 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="theme-color" content="#f7f4ee" />
     <meta name="bokhylle-demo-url" content="" />
-    <meta name="description" content="Bokhylle is a self-hosted bookshelf for your household. Discover books, keep your library together, and read on your terms." />
-    <title>Bokhylle — a home for your books</title>
+    <meta name="description" content="One library at home. A shelf for each reader. Self-host Bokhylle to share books with your household and read EPUBs, PDFs and comics in the browser." />
+    <title>Bokhylle — one library at home</title>
     <link rel="icon" href="./assets/bokhylle-icon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="./style.css" />
     <script src="./site.js" defer></script>
   </head>
   <body>
+    <a class="skip" href="#main">Skip to content</a>
     <header class="site-header">
       <a class="brand" href="./" aria-label="Bokhylle home">
         <img src="./assets/bokhylle-icon.svg" alt="" width="32" height="32" />
@@ -19,107 +20,92 @@
       </a>
       <nav aria-label="Main navigation">
         <a href="#how-it-works">How it works</a>
-        <a href="https://github.com/alexpalexpinne/bokhylle">Source code</a>
+        <a href="#tour">Inside Bokhylle</a>
+        <a href="https://github.com/alexpalexpinne/bokhylle">Source code <span aria-hidden="true">↗</span></a>
       </nav>
     </header>
 
-    <main>
+    <main id="main">
       <section class="intro" aria-labelledby="intro-title">
-        <p class="eyebrow">A SELF-HOSTED BOOKSHELF <span>№ 01</span></p>
-        <h1 id="intro-title">Your books, in one place.</h1>
-        <p class="lede">Keep your household's books together, with a personal shelf for each reader. Discover your next book, read EPUB, PDF, and CBZ here, or send a file to your reading device.</p>
-        <div class="actions">
-          <a class="button primary demo-link" href="http://localhost:8081">Explore the demo <span aria-hidden="true">↗</span></a>
-          <a class="button text" href="https://github.com/alexpalexpinne/bokhylle#start-with-docker-compose">Self-host Bokhylle <span aria-hidden="true">→</span></a>
+        <div>
+          <p class="eyebrow">A self-hosted bookshelf</p>
+          <h1 id="intro-title">One library at home. <span>A shelf for each reader.</span></h1>
+          <p class="lede">Read your EPUBs, PDFs and comics in the browser. Choose what to share and which books your children can open.</p>
+          <div class="actions">
+            <a class="button primary demo-link" href="http://localhost:8081">Explore the demo <span aria-hidden="true">↗</span></a>
+            <a class="button text" href="https://github.com/alexpalexpinne/bokhylle#start-with-docker-compose">Self-host Bokhylle <span aria-hidden="true">↗</span></a>
+          </div>
+          <p class="demo-note">Public beta · 26 sample classics · No sign-up</p>
         </div>
-        <p class="demo-note">Public beta. One click to enter. Sample classic books. No account required.</p>
-      </section>
-
-      <div class="shelf-rule" aria-hidden="true"><span></span><span></span><span></span></div>
-
-      <section class="preview" aria-labelledby="preview-title">
-        <div class="section-heading"><span>01</span><h2 id="preview-title">A shelf that feels like yours</h2></div>
-        <p>Your shelf, likes, reading interests, and followed authors shape Home suggestions. Saved picks appear as you arrive, with fresh recommendations prepared in the background for your next visit. Return to a book you have been meaning to read, or find something new.</p>
-        <div class="app-frame">
-          <picture>
-            <source media="(max-width: 700px)" srcset="./assets/demo-home-mobile.png" />
-            <img src="./assets/demo-home.png" alt="Bokhylle Home showing a featured classic and recommendations based on sample reading interests" loading="lazy" />
-          </picture>
+        <div class="shelf" role="img" aria-label="Three books from the demo shelf. Wuthering Heights, Treasure Island and Black Beauty.">
+          <img src="assets/cover-wuthering-heights.jpg" alt="" width="320" height="480" />
+          <img src="assets/cover-treasure-island.jpg" alt="" width="320" height="480" />
+          <img src="assets/cover-black-beauty.jpg" alt="" width="320" height="480" />
         </div>
       </section>
 
-      <section class="preview" aria-labelledby="library-preview-title">
-        <div class="section-heading"><span>02</span><h2 id="library-preview-title">One collection, personal shelves</h2></div>
-        <p>Set a sharing default for books you add, and browse titles shared with your household. Adding someone’s shared book to your shelf does not give you control over its sharing. Each adult keeps a private personal shelf and reading progress.</p>
-        <div class="app-frame">
-          <picture>
-            <source media="(max-width: 700px)" srcset="./assets/demo-library-mobile.png" />
-            <img src="./assets/demo-library.png" alt="The demo's household library showing selected classics with their Standard Ebooks covers" loading="lazy" />
-          </picture>
+      <section class="sharing" id="how-it-works" aria-labelledby="sharing-title">
+        <div class="copy">
+          <p class="eyebrow">01 &nbsp; / &nbsp; The household</p>
+          <h2 id="sharing-title">Who can read what?</h2>
+          <p>Share a book with other adults or keep it private. When someone adds a shared title to their shelf, you both read the same file and keep your own place.</p>
+          <p>Children see only the books you assign. You can let them ask for more and approve each request from Notifications.</p>
         </div>
-        <div class="bookcase-explainer" data-household-bookcase>
-          <p>Shared books are available to adults. Each reader keeps a private personal shelf, and children’s Library shows only books assigned by an administrator. Adding a shared book to a shelf does not give ownership or sharing controls.</p>
+        <div class="bookcase-explainer" data-household-bookcase data-drawing="false">
+          <p>Mira and Oskar can each open three shared books and their own private book. Their personal shelves are private. Nora’s Library contains just the two books assigned to her.</p>
         </div>
       </section>
 
-      <section class="preview" aria-labelledby="reader-preview-title">
-        <div class="section-heading"><span>03</span><h2 id="reader-preview-title">Stay with the story</h2></div>
-        <p>Open a book to read in Bokhylle or send to your reader. Its sharing marker stays visible at the top right of the book header; owners can open it to change sharing. Download and occasional management actions are under More. Mobile spreads the Shelf, Like and More icons across the full width; desktop keeps their labels together. Small uppercase subjects stay with the book details, with a compact expansion control, and pending downloads show their progress and Send when ready. This example book is fictional.</p>
-        <div class="app-frame">
+      <section id="tour" class="tour" aria-labelledby="tour-title">
+        <div class="tour-heading">
+          <div>
+            <p class="eyebrow">02 &nbsp; / &nbsp; Inside Bokhylle</p>
+            <h2 id="tour-title">From folder to first page</h2>
+          </div>
+          <div data-tabs hidden>
+            <button type="button" aria-controls="library">Library</button>
+            <button type="button" aria-controls="home">Home</button>
+            <button type="button" aria-controls="reader">Reader</button>
+          </div>
+        </div>
+        <div class="preview" id="library">
+          <p class="caption">Put an EPUB, PDF or CBZ in your library folder and choose <strong>Scan library</strong>. Open the book right away. You can add catalogues and delivery services later.</p>
           <picture>
-            <source media="(max-width: 700px)" srcset="./assets/book-detail-mobile.png" />
-            <img src="./assets/book-detail-desktop.png" alt="A downloaded fictional book with reading actions and its sharing status" loading="lazy" />
+            <source media="(max-width: 700px)" srcset="./assets/demo-library-mobile.png" width="390" height="1000" />
+            <img src="./assets/demo-library.png" width="1440" height="1000" alt="Household library with classic books, search, shelf choices and filters" loading="lazy" />
           </picture>
         </div>
-        <p>Read in the browser with saved progress. Adjust EPUB text and reading colors, search the book, and pick up where you left off on another device.</p>
-        <div class="app-frame">
+        <div class="preview" id="home">
+          <p class="caption">Continue the book you started, browse recent additions or pick something new. Likes, reading interests and followed authors shape your suggestions.</p>
           <picture>
-            <source media="(max-width: 700px)" srcset="./assets/demo-reader-mobile.png" />
-            <img src="./assets/demo-reader.png" alt="Reading Dracula in Bokhylle with Paper colors and EPUB display settings" loading="lazy" />
+            <source media="(max-width: 700px)" srcset="./assets/demo-home-mobile.png" width="390" height="1000" />
+            <img src="./assets/demo-home.png" width="1440" height="1000" alt="Home with a featured classic and recommendations based on sample reading interests" loading="lazy" />
           </picture>
         </div>
-      </section>
-
-      <section class="preview" aria-labelledby="sign-in-preview-title">
-        <div class="section-heading"><span>04</span><h2 id="sign-in-preview-title">A profile for each reader</h2></div>
-        <p>Pick your profile, enter your PIN or password, and return to your own shelf. Keep your initials, choose a Bokhylle profile mark, or use a personal photo. The example profiles are fictional.</p>
-        <p>For children, adults choose starting books and decide whether they can search or explore for more. Children read from assigned shelves; requests need adult approval. Public catalogue search is not age filtered.</p>
-        <div class="app-frame">
+        <div class="preview" id="reader">
+          <p class="caption">Read in the browser and pick up where you left off on another device. You can also download a copy or send it to a compatible reader.</p>
           <picture>
-            <source media="(max-width: 700px)" srcset="./assets/sign-in-mobile.png" />
-            <img src="./assets/sign-in-desktop.png" alt="Bokhylle's household sign-in with profile pictures and names" loading="lazy" />
+            <source media="(max-width: 700px)" srcset="./assets/demo-reader-mobile.png" width="390" height="1000" />
+            <img src="./assets/demo-reader.png" width="1440" height="900" alt="The first chapter of Dracula in Bokhylle’s Paper reading theme" loading="lazy" />
           </picture>
         </div>
-      </section>
-
-      <section class="preview" aria-labelledby="versions-preview-title">
-        <div class="section-heading"><span>05</span><h2 id="versions-preview-title">Choose your copy</h2></div>
-        <p>Choose a download preference: let Bokhylle pick the best suitable file, or see available versions when opening a book. Review one proposed copy, then use Change version to compare alternatives. Uncertain matches need deliberate review. Choosing a version returns to the book; Get starts the download. Get &amp; send opens reader setup when you need it. Find another version under More keeps existing files and reading progress. These example releases are fictional.</p>
-        <div class="app-frame">
-          <picture>
-            <source media="(max-width: 700px)" srcset="./assets/version-choices-mobile.png" />
-            <img src="./assets/version-choices-desktop.png" alt="One proposed version of a fictional book with Change version for other files" loading="lazy" />
-          </picture>
-        </div>
-      </section>
-
-      <section class="features" id="how-it-works" aria-labelledby="features-title">
-        <div class="section-heading"><span>06</span><h2 id="features-title">From finding to reading</h2></div>
-        <div class="feature-grid">
-          <article><span class="feature-number">1 / DISCOVER</span><h3>Find the next book</h3><p>Search titles and authors, browse configured OPDS catalogues, and find Home suggestions shaped by your own shelf, likes, and interests.</p></article>
-          <article><span class="feature-number">2 / COLLECT</span><h3>Keep it together</h3><p>Start with local EPUB, PDF, and CBZ files. Add a watch folder, direct links, or optional acquisition services when you need them.</p></article>
-          <article><span class="feature-number">3 / READ</span><h3>Read your way</h3><p>Read EPUB, PDF, or CBZ in Bokhylle, download a file, send a book to your Kindle, or connect a compatible reader with OPDS and KOReader sync.</p></article>
-        </div>
-        <p>Connect a compatible AI assistant with the Model Context Protocol (MCP) to search books, explore your shelf, and check reading progress. With write access, it can also get or request books and send them to your configured reader. Each connection follows your profile's permissions. See <a href="https://github.com/alexpalexpinne/bokhylle/blob/main/docs/getting-started.md#connect-an-assistant-with-mcp">assistant setup</a>.</p>
       </section>
 
       <section class="closing" aria-labelledby="closing-title">
-        <div class="section-heading"><span>07</span><h2 id="closing-title">See how it feels</h2></div>
-        <p>Explore 26 sample classics through separate adult and child views. Try Get and Send with prepared samples; nothing is downloaded from outside or emailed. Changes are temporary.</p>
-        <a class="button primary demo-link" href="http://localhost:8081">Open the demo <span aria-hidden="true">↗</span></a>
+        <div class="copy">
+          <p class="eyebrow">03 &nbsp; / &nbsp; Try the demo</p>
+          <h2 id="closing-title">A book for the next reader</h2>
+          <p>Choose <strong>Adult reader</strong> and open the bell. Approve <em>Black Beauty</em>, then switch to <strong>Child reader</strong> to open it on their shelf.</p>
+          <p>The demo resets daily. Downloads from outside sources and delivery to a device are simulated.</p>
+          <a class="button primary demo-link" href="http://localhost:8081">Open the demo <span aria-hidden="true">↗</span></a>
+        </div>
+        <picture>
+          <source media="(max-width: 700px)" srcset="./assets/demo-entry-mobile.png" width="390" height="844" />
+          <img src="./assets/demo-entry-desktop.png" width="1280" height="800" alt="The demo profile picker with an owl for Adult reader and a fox for Child reader" loading="lazy" />
+        </picture>
       </section>
     </main>
 
-    <footer><span>BOKHYLLE</span><span>Demo books and covers: <a href="https://standardebooks.org">Standard Ebooks</a> · <a href="https://github.com/alexpalexpinne/bokhylle/blob/main/demo/RIGHTS.md">Edition rights</a></span><a href="https://github.com/alexpalexpinne/bokhylle">GitHub ↗</a></footer>
+    <footer><span>BOKHYLLE</span><span>Demo books and covers from <a href="https://standardebooks.org">Standard Ebooks</a> · <a href="https://github.com/alexpalexpinne/bokhylle/blob/main/demo/RIGHTS.md">Edition rights</a></span><a href="https://github.com/alexpalexpinne/bokhylle">GitHub ↗</a></footer>
   </body>
 </html>

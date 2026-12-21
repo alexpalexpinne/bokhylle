@@ -281,6 +281,8 @@ try {
     if (cataloguePreview || name.startsWith('book-detail-') || name.startsWith('book-pending-')) {
       const versions = await mockVersionChoices(page)
       versions.user.acquisitionMode = 'ask'
+      // Mira keeps the same mark as on the household sign-in preview.
+      versions.user.avatarPreset = user.avatarPreset
       versions.book.hasCover = true
       if (cataloguePreview) {
         await page.route('**/api/discover/book**', (route) => route.fulfill({ json: {
@@ -294,7 +296,7 @@ try {
         versions.book.files = []
         versions.acquisitions = [versions.newAcquisition({ status: 'DOWNLOADING', progress: 42, preferredLanguage: 'en', selectedReleaseFormat: 'epub' })]
       }
-      await page.route('**/api/books/77/cover', (route) => route.fulfill({ contentType: 'image/svg+xml', body: coverSvg(versions.book) }))
+      await page.route('**/api/books/77/cover*', (route) => route.fulfill({ contentType: 'image/svg+xml', body: coverSvg(versions.book) }))
     }
     await page.goto(`${base}${path}`, { waitUntil: 'networkidle' })
     await page.getByText(readyText).first().waitFor()

@@ -92,8 +92,17 @@ fn natural_cmp(left: &str, right: &str) -> Ordering {
 }
 
 pub fn pages(path: &Path) -> Result<Vec<Page>, LibraryError> {
-    let file = std::fs::File::open(path)?;
-    let mut archive = ZipArchive::new(file)?;
+    pages_from_file(path, std::fs::File::open(path)?)
+}
+
+pub fn pages_from_file(path: &Path, file: std::fs::File) -> Result<Vec<Page>, LibraryError> {
+    inspect_pages(path, &mut ZipArchive::new(file)?)
+}
+
+fn inspect_pages(
+    path: &Path,
+    archive: &mut ZipArchive<std::fs::File>,
+) -> Result<Vec<Page>, LibraryError> {
     if archive.len() > MAX_ENTRIES {
         return Err(invalid(path, "too many CBZ entries"));
     }
@@ -143,14 +152,21 @@ pub fn pages(path: &Path) -> Result<Vec<Page>, LibraryError> {
 }
 
 pub fn read_page(path: &Path, page_number: usize) -> Result<(Vec<u8>, &'static str), LibraryError> {
-    let pages = pages(path)?;
+    read_page_from_file(path, std::fs::File::open(path)?, page_number)
+}
+
+pub fn read_page_from_file(
+    path: &Path,
+    file: std::fs::File,
+    page_number: usize,
+) -> Result<(Vec<u8>, &'static str), LibraryError> {
+    let mut archive = ZipArchive::new(file)?;
+    let pages = inspect_pages(path, &mut archive)?;
     let Some(page) = pages.get(page_number.checked_sub(1).unwrap_or(usize::MAX)) else {
         return Err(invalid(path, "CBZ page does not exist"));
     };
-    let file = std::fs::File::open(path)?;
-    let mut archive = ZipArchive::new(file)?;
     let mut entry = archive.by_index(page.zip_index)?;
-    let mut bytes = Vec::with_capacity(entry.size() as usize);
+    let mut bytes = Vec::with_capacity(entry.size().min(MAX_PAGE_BYTES) as usize);
     entry
         .by_ref()
         .take(MAX_PAGE_BYTES + 1)

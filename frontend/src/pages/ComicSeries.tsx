@@ -82,7 +82,7 @@ export function ComicSeries() {
     setSavingVolume(bookId)
     setProgressError(null)
     try {
-      await setBookCompletion(bookId, !finished)
+      await setBookCompletion(bookId, !finished, user?.id)
       const updated = await fetchComicSeries(id, mine, member)
       setLoaded({ key: requestKey, series: updated })
     } catch (caught) {

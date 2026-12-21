@@ -11,6 +11,8 @@ use crate::error::AppError;
 
 pub struct ReadableFile {
     pub path: PathBuf,
+    pub handle: std::fs::File,
+    pub size: u64,
     pub sha256: String,
     pub format: BookFormat,
 }
@@ -32,7 +34,9 @@ impl ReadingDirection {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct SetReadingDirection {
+    pub expected_user_id: Option<i64>,
     pub direction: Option<ReadingDirection>,
 }
 
@@ -77,7 +81,11 @@ pub async fn set_direction(
     file_id: i64,
     update: SetReadingDirection,
 ) -> Result<ReadingDirectionState, AppError> {
-    readable_file(state, user, book_id, file_id).await?;
+    if update.expected_user_id.is_some_and(|id| id != user.id) {
+        return Err(AppError::Forbidden);
+    }
+    let file = readable_file(state, user, book_id, file_id).await?;
+    let mut tx = reader_write(state, user, book_id, Some((file_id, &file.sha256))).await?;
     if let Some(direction) = update.direction {
         sqlx::query(
             "INSERT INTO reader_direction_overrides (user_id, book_id, direction)
@@ -88,15 +96,16 @@ pub async fn set_direction(
         .bind(user.id)
         .bind(book_id)
         .bind(direction.as_str())
-        .execute(&state.db)
+        .execute(&mut *tx)
         .await?;
     } else {
         sqlx::query("DELETE FROM reader_direction_overrides WHERE user_id = ? AND book_id = ?")
             .bind(user.id)
             .bind(book_id)
-            .execute(&state.db)
+            .execute(&mut *tx)
             .await?;
     }
+    tx.commit().await?;
     direction_state(state, user.id, book_id).await
 }
 
@@ -108,46 +117,30 @@ pub async fn readable_file(
     book_id: i64,
     file_id: i64,
 ) -> Result<ReadableFile, AppError> {
-    crate::services::sharing::require_access(&state.db, user.id, book_id).await?;
-    let row: Option<(String, String, String)> = sqlx::query_as(
-        "SELECT f.path, f.sha256, f.format
-         FROM book_files f
+    let allowed = super::sharing::reader_predicate("e.book_id", user.id);
+    let sql = format!(
+        "SELECT f.path, f.sha256, f.format, f.size, f.scan_stamp
+         FROM available_book_files f
          JOIN editions e ON e.id = f.edition_id
-         WHERE e.book_id = ? AND f.id = ?",
-    )
-    .bind(book_id)
-    .bind(file_id)
-    .fetch_optional(&state.db)
-    .await?;
-    let Some((path, sha256, format)) = row else {
+         WHERE e.book_id = ? AND f.id = ? AND {allowed}"
+    );
+    let row: Option<crate::library::reconcile::ReaderEntry> =
+        sqlx::query_as(sqlx::AssertSqlSafe(sql))
+            .bind(book_id)
+            .bind(file_id)
+            .fetch_optional(&state.db)
+            .await?;
+    let Some(entry) = row else {
         return Err(AppError::NotFound("readable file not found".into()));
     };
-    let format = BookFormat::from_db(&format)
+    let format = BookFormat::from_db(&entry.format)
         .ok_or_else(|| AppError::NotFound("readable file not found".into()))?;
-    if crate::auth::profile_type(&state.db, user.id).await? == "child"
-        && !crate::user_books::contains(&state.db, user.id, book_id).await?
-    {
-        return Err(AppError::NotFound("readable file not found".into()));
-    }
-
-    // A deleted or replaced file must fail before a position can be returned
-    // or saved. Canonical paths also prevent a library symlink from escaping.
-    let path = tokio::fs::canonicalize(path)
-        .await
-        .map_err(|_| AppError::NotFound("readable file is missing on disk".into()))?;
-    let root = tokio::fs::canonicalize(&state.paths.library_root).await?;
-    if !path.starts_with(root)
-        || !tokio::fs::metadata(&path)
-            .await
-            .is_ok_and(|metadata| metadata.is_file())
-    {
-        return Err(AppError::NotFound(
-            "readable file is missing on disk".into(),
-        ));
-    }
+    let (path, handle) = entry.open(state, file_id).await?;
     Ok(ReadableFile {
         path,
-        sha256,
+        handle,
+        size: entry.size as u64,
+        sha256: entry.sha256,
         format,
     })
 }
@@ -165,6 +158,7 @@ pub struct BrowserPosition {
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BrowserPositionState {
+    pub user_id: i64,
     pub sha256: String,
     pub format: &'static str,
     pub position: Option<BrowserPosition>,
@@ -181,23 +175,48 @@ pub struct BookCompletionState {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct SetBookCompletion {
+    pub expected_user_id: Option<i64>,
     pub completed: bool,
 }
 
-async fn readable_book(state: &AppState, user: &User, book_id: i64) -> Result<(), AppError> {
-    crate::services::sharing::require_access(&state.db, user.id, book_id).await?;
-    let exists: Option<i64> = sqlx::query_scalar(
-        "SELECT b.id FROM books b WHERE b.id = ?
-         AND EXISTS (SELECT 1 FROM book_files f JOIN editions e ON e.id = f.edition_id
-                     WHERE e.book_id = b.id)",
-    )
-    .bind(book_id)
-    .fetch_optional(&state.db)
-    .await?;
-    if exists.is_none()
-        || (crate::auth::profile_type(&state.db, user.id).await? == "child"
-            && !crate::user_books::contains(&state.db, user.id, book_id).await?)
+/// Check eligibility in the same transaction as each write. A file can
+/// change or a parent can withdraw access while the file is being read.
+async fn reader_write(
+    state: &AppState,
+    user: &User,
+    book_id: i64,
+    file: Option<(i64, &str)>,
+) -> Result<sqlx::Transaction<'static, sqlx::Sqlite>, AppError> {
+    let mut tx = state
+        .db
+        .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE".to_string()))
+        .await?;
+    check_access(&mut tx, user.id, book_id, file).await?;
+    Ok(tx)
+}
+
+async fn check_access(
+    conn: &mut sqlx::SqliteConnection,
+    user_id: i64,
+    book_id: i64,
+    file: Option<(i64, &str)>,
+) -> Result<(), AppError> {
+    let allowed = super::sharing::reader_predicate("e.book_id", user_id);
+    let sql = format!(
+        "SELECT EXISTS(SELECT 1 FROM available_book_files f
+         JOIN editions e ON e.id = f.edition_id
+         WHERE e.book_id = ? AND (? IS NULL OR (f.id = ? AND f.sha256 = ?)) AND {allowed})"
+    );
+    let id = file.map(|(id, _)| id);
+    if !sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(sql))
+        .bind(book_id)
+        .bind(id)
+        .bind(id)
+        .bind(file.map(|(_, digest)| digest))
+        .fetch_one(conn)
+        .await?
     {
         return Err(AppError::NotFound("book not found".into()));
     }
@@ -223,7 +242,7 @@ pub async fn book_completion(
     user: &User,
     book_id: i64,
 ) -> Result<BookCompletionState, AppError> {
-    readable_book(state, user, book_id).await?;
+    check_access(&mut *state.db.acquire().await?, user.id, book_id, None).await?;
     let completed_at = completed_at(state, user.id, book_id).await?;
     Ok(BookCompletionState {
         completed: completed_at.is_some(),
@@ -237,8 +256,10 @@ pub async fn set_book_completion(
     book_id: i64,
     update: SetBookCompletion,
 ) -> Result<BookCompletionState, AppError> {
-    readable_book(state, user, book_id).await?;
-    let mut tx = state.db.begin().await?;
+    if update.expected_user_id.is_some_and(|id| id != user.id) {
+        return Err(AppError::Forbidden);
+    }
+    let mut tx = reader_write(state, user, book_id, None).await?;
     if update.completed {
         sqlx::query(
             "INSERT INTO user_book_completions (user_id, book_id) VALUES (?, ?)
@@ -263,7 +284,7 @@ pub async fn set_book_completion(
         "UPDATE browser_reading_positions SET completed = ?,
                 revision = revision + 1, updated_at = unixepoch()
          WHERE user_id = ? AND book_file_id IN
-               (SELECT f.id FROM book_files f JOIN editions e ON e.id = f.edition_id
+               (SELECT f.id FROM available_book_files f JOIN editions e ON e.id = f.edition_id
                 WHERE e.book_id = ?)",
     )
     .bind(update.completed)
@@ -288,6 +309,8 @@ pub struct ExternalPosition {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveBrowserPosition {
+    /// A queued save may outlive its tab's active profile.
+    pub expected_user_id: Option<i64>,
     pub sha256: String,
     pub locator: String,
     pub percentage: f64,
@@ -298,8 +321,8 @@ pub struct SaveBrowserPosition {
     pub external_locator: Option<String>,
 }
 
-async fn document_id(path: PathBuf) -> Result<String, AppError> {
-    tokio::task::spawn_blocking(move || crate::partial_md5(&path))
+async fn document_id(file: std::fs::File) -> Result<String, AppError> {
+    tokio::task::spawn_blocking(move || crate::routes::kosync::partial_md5_file(file))
         .await
         .map_err(|error| AppError::Unavailable(error.to_string()))?
         .ok_or_else(|| AppError::NotFound("readable file is missing on disk".into()))
@@ -323,7 +346,7 @@ pub async fn position(
     .fetch_optional(&state.db)
     .await?;
     let external = {
-        let document = document_id(file.path).await?;
+        let document = document_id(file.handle).await?;
         let row: Option<(String, f64, i64, i64, String)> = sqlx::query_as(
             "SELECT locator, percentage, revision, updated_at, source
              FROM reading_progress WHERE user_id = ? AND document = ?",
@@ -349,6 +372,7 @@ pub async fn position(
         })
     };
     Ok(BrowserPositionState {
+        user_id: user.id,
         sha256: file.sha256,
         format: file.format.as_str(),
         position: row.map(|(locator, percentage, completed, revision, updated_at)| {
@@ -373,6 +397,9 @@ pub async fn save_position(
     file_id: i64,
     update: SaveBrowserPosition,
 ) -> Result<BrowserPositionState, AppError> {
+    if update.expected_user_id.is_some_and(|id| id != user.id) {
+        return Err(AppError::Forbidden);
+    }
     let file = readable_file(state, user, book_id, file_id).await?;
     if update.sha256 != file.sha256 {
         return Err(AppError::Conflict(
@@ -415,11 +442,11 @@ pub async fn save_position(
         ));
     }
     let document = if external_locator.is_some() {
-        Some(document_id(file.path).await?)
+        Some(document_id(file.handle).await?)
     } else {
         None
     };
-    let mut transaction = state.db.begin().await?;
+    let mut transaction = reader_write(state, user, book_id, Some((file_id, &file.sha256))).await?;
     if let Some(document) = &document {
         let external_revision: Option<i64> = sqlx::query_scalar(
             "SELECT revision FROM reading_progress WHERE user_id = ? AND document = ?",

@@ -38,12 +38,12 @@ export function Help() {
           <Suspense fallback={<LoadingState label="Opening sharing guide…" className="min-h-80" />}><HouseholdBookcase /></Suspense>
         </div>}
       </details>}
-      <div className="mt-8 grid gap-4 md:grid-cols-2">
+      <div className="mt-10 grid gap-x-12 gap-y-10 md:grid-cols-2">
         {topics.map((topic) => (
-          <article key={topic.title} className="rounded-panel bg-surface p-6">
+          <article key={topic.title} className="border-t border-line pt-5">
             <h2 className="font-display text-title text-ink">{topic.title}</h2>
-            <p className="mt-3 text-sm leading-relaxed text-ink-muted">{topic.body}</p>
-            <Link to={topic.to} className="mt-5 inline-block text-sm font-medium text-accent hover:text-accent-strong">
+            <p className="mt-3 max-w-prose text-sm leading-relaxed text-ink-muted">{topic.body}</p>
+            <Link to={topic.to} className="mt-4 inline-flex min-h-11 items-center text-sm font-medium text-accent hover:text-accent-strong">
               {topic.action} →
             </Link>
           </article>

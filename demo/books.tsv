@@ -1,30 +1,30 @@
 # Compatible EPUBs from Standard Ebooks. SHA-256 values pin the exact editions reviewed for the demo.
 # name<TAB>URL<TAB>SHA-256
-emma	https://standardebooks.org/ebooks/jane-austen/emma/downloads/jane-austen_emma.epub?source=download	97c1233f43d21ef98d2791b40df3eaa1cf799bfa4b11c23b38e22d8646ed51ef
-persuasion	https://standardebooks.org/ebooks/jane-austen/persuasion/downloads/jane-austen_persuasion.epub?source=download	c31a1802502b59821ba0250ecd6635a4efeab33c91406823d7e3fc6cb6ffdfc9
-a-christmas-carol	https://standardebooks.org/ebooks/charles-dickens/a-christmas-carol/downloads/charles-dickens_a-christmas-carol.epub?source=download	5362a33b41bc353b415e28c339303dae02dcc016fb4f706e3078df6425369cf9
-great-expectations	https://standardebooks.org/ebooks/charles-dickens/great-expectations/downloads/charles-dickens_great-expectations.epub?source=download	a57c951c024cb11b383c0fcfe796119b6884785f15fa7b011074c8cc45fbd607
-frankenstein	https://standardebooks.org/ebooks/mary-shelley/frankenstein/downloads/mary-shelley_frankenstein.epub?source=download	0b5c070e2cde4d8bb36ef707f9d024465b00d0c49c078f0a148270f55b8c8780
-jane-eyre	https://standardebooks.org/ebooks/charlotte-bronte/jane-eyre/downloads/charlotte-bronte_jane-eyre.epub?source=download	278f21286176a26993ad5b545480650a71c4b32d2aee56ff671d226b8363f8f4
-a-study-in-scarlet	https://standardebooks.org/ebooks/arthur-conan-doyle/a-study-in-scarlet/downloads/arthur-conan-doyle_a-study-in-scarlet.epub?source=download	b96f53ef7bff219c2309950c8f69c42a4869921c267e1b821ddf2535196f0e59
-the-hound-of-the-baskervilles	https://standardebooks.org/ebooks/arthur-conan-doyle/the-hound-of-the-baskervilles/downloads/arthur-conan-doyle_the-hound-of-the-baskervilles.epub?source=download	65d43fffa8f37d0998f26f1370e6832063720db4af75e45f73a437b848523885
-the-time-machine	https://standardebooks.org/ebooks/h-g-wells/the-time-machine/downloads/h-g-wells_the-time-machine.epub?source=download	3931b56fecfb0b0d00737f5fabcd00a46a96c26a6b1c9b8a60751d154057d9a6
-the-war-of-the-worlds	https://standardebooks.org/ebooks/h-g-wells/the-war-of-the-worlds/downloads/h-g-wells_the-war-of-the-worlds.epub?source=download	d1456a82234399d0e004ed5d9fe9a9c6d411f63cbc5413e048bc27e24c3ff210
-treasure-island	https://standardebooks.org/ebooks/robert-louis-stevenson/treasure-island/downloads/robert-louis-stevenson_treasure-island.epub?source=download	5b72b8b7d6adb3681786613fca321b8ba3334b6ad134ea3b5608ca8f132b5fbf
-dracula	https://standardebooks.org/ebooks/bram-stoker/dracula/downloads/bram-stoker_dracula.epub?source=download	568ee9d37b2cc12dfd5e24ebf7b16ae71a805e269af159dc836647751739340a
-the-wonderful-wizard-of-oz	https://standardebooks.org/ebooks/l-frank-baum/the-wonderful-wizard-of-oz/downloads/l-frank-baum_the-wonderful-wizard-of-oz.epub?source=download	be8f7802b737cf2f402960d4c691238ccd51b67de0cd69b909e35a2108da47a3
-little-women	https://standardebooks.org/ebooks/louisa-may-alcott/little-women/downloads/louisa-may-alcott_little-women.epub?source=download	095392183d24a7cf84a7333f55a861f79642df2fb52114462c4d35cf73873d3e
-black-beauty	https://standardebooks.org/ebooks/anna-sewell/black-beauty/downloads/anna-sewell_black-beauty.epub?source=download	6966a8c6669e36854d50d9d6a489c6e9a9d13d90e633c5765d4e67a0bef47b5a
-sense-and-sensibility	https://standardebooks.org/ebooks/jane-austen/sense-and-sensibility/downloads/jane-austen_sense-and-sensibility.epub?source=download	758065cebe961a67ef86ea3f444c32b70ac2d30fa3de2c2db5099a8709d3c4e8
-the-invisible-man	https://standardebooks.org/ebooks/h-g-wells/the-invisible-man/downloads/h-g-wells_the-invisible-man.epub?source=download	571acb8fdf3fd46e0b37ab406f4e02fb3f6d602837dd53639d52e26d73801ef7
+emma	https://standardebooks.org/ebooks/jane-austen/emma/downloads/jane-austen_emma.epub?source=download	914082358cbaf200ef599b443c724353a0781cb0f47252e94c1cd4b290454b0c
+persuasion	https://standardebooks.org/ebooks/jane-austen/persuasion/downloads/jane-austen_persuasion.epub?source=download	dce3f14185449b3907e7ea8a3539fdad4de99d0fe35cf12ef4665f4c34a2d82e
+a-christmas-carol	https://standardebooks.org/ebooks/charles-dickens/a-christmas-carol/downloads/charles-dickens_a-christmas-carol.epub?source=download	25a595953656dda8bd52f602229179dce797ec40eb6f06e60bb3f427457da025
+great-expectations	https://standardebooks.org/ebooks/charles-dickens/great-expectations/downloads/charles-dickens_great-expectations.epub?source=download	d3c5d1154ee24038b4a3977a21067a4ff1143e86340151e53587ff7350d6ceb3
+frankenstein	https://standardebooks.org/ebooks/mary-shelley/frankenstein/downloads/mary-shelley_frankenstein.epub?source=download	e8dc666d22624670e5fb6b008a3e6a14819a6a2253f8178f005566cbfac2f4c7
+jane-eyre	https://standardebooks.org/ebooks/charlotte-bronte/jane-eyre/downloads/charlotte-bronte_jane-eyre.epub?source=download	3eb97c7704faa56cda80d41c9952fda4c7efd67ef08f928c17fde278275b90c6
+a-study-in-scarlet	https://standardebooks.org/ebooks/arthur-conan-doyle/a-study-in-scarlet/downloads/arthur-conan-doyle_a-study-in-scarlet.epub?source=download	a1ae962fcb13b5e998499859b36bde33f226c66c572f394369d258a0e8e27d9e
+the-hound-of-the-baskervilles	https://standardebooks.org/ebooks/arthur-conan-doyle/the-hound-of-the-baskervilles/downloads/arthur-conan-doyle_the-hound-of-the-baskervilles.epub?source=download	787b6e648931a366b1ac5648f0f8f3766c8036411a8eee5e168bb56c3925091a
+the-time-machine	https://standardebooks.org/ebooks/h-g-wells/the-time-machine/downloads/h-g-wells_the-time-machine.epub?source=download	e27f560ac86ace1562b5bed6af83d80add46ce6afb97f951de2c3d04b9e2168c
+the-war-of-the-worlds	https://standardebooks.org/ebooks/h-g-wells/the-war-of-the-worlds/downloads/h-g-wells_the-war-of-the-worlds.epub?source=download	a2e871c31922c10d3d3e4a76150db1cfe2fce24ff56c22468113548512b7866e
+treasure-island	https://standardebooks.org/ebooks/robert-louis-stevenson/treasure-island/downloads/robert-louis-stevenson_treasure-island.epub?source=download	1ddf3ed4dd55902d8ac3f7fa39513234b7083a2de195c3c394592571fe22aa30
+dracula	https://standardebooks.org/ebooks/bram-stoker/dracula/downloads/bram-stoker_dracula.epub?source=download	ef7b5436e8a227b45d478e25d7d176479f221d2e5aed50284fbe5d79916b30db
+the-wonderful-wizard-of-oz	https://standardebooks.org/ebooks/l-frank-baum/the-wonderful-wizard-of-oz/downloads/l-frank-baum_the-wonderful-wizard-of-oz.epub?source=download	b6263fe18ba30122825ce1ab2ccc8f261cb1d2199490ed73617e6f1f8d69027e
+little-women	https://standardebooks.org/ebooks/louisa-may-alcott/little-women/downloads/louisa-may-alcott_little-women.epub?source=download	fee33d10d0d38e2fc8290ce9a0ff707d78db7b11013cb150c8de754135974bde
+black-beauty	https://standardebooks.org/ebooks/anna-sewell/black-beauty/downloads/anna-sewell_black-beauty.epub?source=download	077702098df97595c93823e2dd4446b0dea05e3562f51c39e6746f932fe9ad4b
+sense-and-sensibility	https://standardebooks.org/ebooks/jane-austen/sense-and-sensibility/downloads/jane-austen_sense-and-sensibility.epub?source=download	cfca191f56dc017ee2fcf8eea64d6650e2341c3d13688760aef4493b457f9b0c
+the-invisible-man	https://standardebooks.org/ebooks/h-g-wells/the-invisible-man/downloads/h-g-wells_the-invisible-man.epub?source=download	df5d8820e76736acc8d9126cf5be15d65c9d96735a501f0bbaf8b3a8d8f780fb
 # Additional adult reading
-wuthering-heights	https://standardebooks.org/ebooks/emily-bronte/wuthering-heights/downloads/emily-bronte_wuthering-heights.epub?source=download	708797eb1a8bb63aeb91dd3dfbef52cfe2b7aae521ccc5943692c2a40d6c71be
-the-picture-of-dorian-gray	https://standardebooks.org/ebooks/oscar-wilde/the-picture-of-dorian-gray/downloads/oscar-wilde_the-picture-of-dorian-gray.epub?source=download	8613aa7fd5874c4b9fce62245220545711bff0cc128cc914648ff0e20241ec78
-moby-dick	https://standardebooks.org/ebooks/herman-melville/moby-dick/downloads/herman-melville_moby-dick.epub?source=download	02a1eaec6dd05ed8d2ba9ce9dca931e77ee5ccdc3cdf115db34fb815ba79e123
-the-scarlet-letter	https://standardebooks.org/ebooks/nathaniel-hawthorne/the-scarlet-letter/downloads/nathaniel-hawthorne_the-scarlet-letter.epub?source=download	a3cd1a021b676428a6943f4dd886a0f7bacb36a176f8c3501f63b6132b9eb82b
+wuthering-heights	https://standardebooks.org/ebooks/emily-bronte/wuthering-heights/downloads/emily-bronte_wuthering-heights.epub?source=download	cbde7778a1bf699206a052df5e661a2cd3bc598cddb1d073d13da7704ab44a40
+the-picture-of-dorian-gray	https://standardebooks.org/ebooks/oscar-wilde/the-picture-of-dorian-gray/downloads/oscar-wilde_the-picture-of-dorian-gray.epub?source=download	3d6ad6db415d6dc298d5f889f841a16179abc7471cf03ce0c6eaddd5d84a41a1
+moby-dick	https://standardebooks.org/ebooks/herman-melville/moby-dick/downloads/herman-melville_moby-dick.epub?source=download	0a69edba95bf17f5ca2041b821d0d9e58d8635ccf92f822a088bb1ee96aaddc3
+the-scarlet-letter	https://standardebooks.org/ebooks/nathaniel-hawthorne/the-scarlet-letter/downloads/nathaniel-hawthorne_the-scarlet-letter.epub?source=download	d0756782b21d55b9fe8764ff31b347d387c81bfc5fc189e075bd833b382a1993
 # Additional younger-reader choices
-alices-adventures-in-wonderland	https://standardebooks.org/ebooks/lewis-carroll/alices-adventures-in-wonderland/john-tenniel/downloads/lewis-carroll_alices-adventures-in-wonderland_john-tenniel.epub?source=download	8f957fd0c7fabc290f8a423ea2f9a2d2215291514f5f9959d23cbb91f4bc0c7f
-the-secret-garden	https://standardebooks.org/ebooks/frances-hodgson-burnett/the-secret-garden/downloads/frances-hodgson-burnett_the-secret-garden.epub?source=download	7ec06b87caff764e298733a0c38821d3838666082bddbfffe1a3cdacd1f36c12
-pollyanna	https://standardebooks.org/ebooks/eleanor-h-porter/pollyanna/downloads/eleanor-h-porter_pollyanna.epub?source=download	5e5920524426d37c9915fb4b099c4e33222b48cda54736d36f386db85effd120
-the-railway-children	https://standardebooks.org/ebooks/e-nesbit/the-railway-children/downloads/e-nesbit_the-railway-children.epub?source=download	151d808676a7a2957245513f83431b50987d4900386324d3b11490d4aeadc6d8
-five-children-and-it	https://standardebooks.org/ebooks/e-nesbit/five-children-and-it/downloads/e-nesbit_five-children-and-it.epub?source=download	0eda7f57d868a8612a3b0e393f58c231b0a6ca53bbad842042f476013ad125ee
+alices-adventures-in-wonderland	https://standardebooks.org/ebooks/lewis-carroll/alices-adventures-in-wonderland/john-tenniel/downloads/lewis-carroll_alices-adventures-in-wonderland_john-tenniel.epub?source=download	5071d439c669e6dd4fe2726592313cb956ebd98e852b2b60d6725c90efb92edc
+the-secret-garden	https://standardebooks.org/ebooks/frances-hodgson-burnett/the-secret-garden/downloads/frances-hodgson-burnett_the-secret-garden.epub?source=download	f86c8b7130dc371d518c9a11f877686cdc6aa0ed1493318d36e97bc969058b3f
+pollyanna	https://standardebooks.org/ebooks/eleanor-h-porter/pollyanna/downloads/eleanor-h-porter_pollyanna.epub?source=download	8a205cb538c699e413b1f5b04e9721b03220f26cc5dfdcdd99a42f44b89efeca
+the-railway-children	https://standardebooks.org/ebooks/e-nesbit/the-railway-children/downloads/e-nesbit_the-railway-children.epub?source=download	4271270d6240c4b7e05b056f8fcf6e5cd4bac88a03e1a953d61cf142b36ca450
+five-children-and-it	https://standardebooks.org/ebooks/e-nesbit/five-children-and-it/downloads/e-nesbit_five-children-and-it.epub?source=download	502195c92e1d88140ccb2a824a0c24dabc3fe071efb220c4eff99875dd5a6c3a

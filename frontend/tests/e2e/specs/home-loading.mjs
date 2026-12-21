@@ -13,9 +13,11 @@ export default async function homeLoading(page, { base }) {
   let holdRails = false
   let profile = 8787
   let homeRequests = 0
+  let progressRequests = 0
   await page.route('**/api/**', async (route) => {
     const path = new URL(route.request().url()).pathname
-    if (path.startsWith('/api/home/')) homeRequests += 1
+    if (path === '/api/home/series' || path === '/api/books/continue') progressRequests += 1
+    else if (path.startsWith('/api/home/')) homeRequests += 1
     let body = []
     if (path === '/api/auth/me') body = { user: {
       id: profile, username: `loading-reader-${profile}`, role: 'user', profileType: 'adult',
@@ -68,12 +70,14 @@ export default async function homeLoading(page, { base }) {
     releaseRails()
     await page.waitForLoadState('networkidle')
     const beforeReturn = homeRequests
+    const beforeProgress = progressRequests
     await page.getByRole('link', { name: 'Library', exact: true }).click()
     await page.waitForURL(`${base}/library`)
     await page.getByRole('link', { name: 'Home', exact: true }).click()
     await rail.waitFor({ timeout: 2000 })
     await page.waitForLoadState('networkidle')
-    expect(homeRequests === beforeReturn, 'a rapid return to a complete Home reuses the saved visit without repeating Home requests')
+    expect(homeRequests === beforeReturn, 'a rapid return to Home reuses the recommendation shelves')
+    expect(progressRequests >= beforeProgress + 2, 'current book and next volume are checked independently of the saved shelves')
 
     profile = 8788
     await page.reload({ waitUntil: 'networkidle' })

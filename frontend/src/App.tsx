@@ -1,4 +1,4 @@
-import { Suspense, lazy } from 'react'
+import { Suspense, lazy, useEffect } from 'react'
 import { Navigate, Route, Routes, useLocation, useNavigationType, useParams, type Location } from 'react-router-dom'
 import { RequireAdmin, RequireAdult, RequireAuth, RequireDiscover } from './auth/RequireAuth'
 import { useAuth } from './auth/useAuth'
@@ -76,8 +76,27 @@ function RouteFallback() {
   return <div className="page-gutters mx-auto w-full max-w-content py-6 sm:py-10"><RouteLoadingState /></div>
 }
 
+const titles: Record<string, string> = {
+  '': 'Home', welcome: 'Welcome', login: 'Sign in', read: 'Reader', help: 'Help',
+  library: 'Library', series: 'Series', discover: 'Discover', recommendations: 'Recommendations',
+  activity: 'Activity', catalogues: 'Catalogues', authors: 'Author', requests: 'Requests',
+  profile: 'Profile', settings: 'Settings',
+}
+
+function pageTitle(path: string) {
+  const [, section, detail] = path.split('/')
+  if (section === 'library' && detail) return detail === 'review' ? 'Review classifications' : 'Book details'
+  if ((section === 'settings' || section === 'profile') && detail && /^[a-z-]+$/.test(detail)) {
+    return `${detail[0].toUpperCase()}${detail.slice(1).replaceAll('-', ' ')} · ${titles[section]}`
+  }
+  return Object.hasOwn(titles, section) ? titles[section] : 'Page unavailable'
+}
+
 export default function App() {
   const location = useLocation()
+  useEffect(() => {
+    document.title = `${pageTitle(location.pathname)} · Bokhylle`
+  }, [location.pathname])
   // Routes with an explicit background location report POP internally. Keep
   // the real history action for page focus and Back/Forward restoration.
   const navigation = useNavigationType()

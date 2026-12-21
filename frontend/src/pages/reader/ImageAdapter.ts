@@ -52,6 +52,7 @@ export class ImageAdapter implements ReaderEngine {
   private render() {
     if (this.destroyed) return
     this.row.replaceChildren()
+    this.row.style.height = this.fit === 'page' ? '100%' : 'auto'
     this.row.style.flexDirection = this.direction === 'rtl' ? 'row-reverse' : 'row'
     const count = this.spread && this.page < this.totalPages ? 2 : 1
     for (let offset = 0; offset < count; offset++) {
@@ -62,7 +63,7 @@ export class ImageAdapter implements ReaderEngine {
       image.decoding = 'async'
       image.className = 'block shrink-0 object-contain shadow-lg'
       image.style.maxWidth = count === 2 ? 'calc(50% - 0.25rem)' : '100%'
-      image.style.maxHeight = this.fit === 'page' ? 'calc(100dvh - 11rem)' : 'none'
+      image.style.maxHeight = this.fit === 'page' ? '100%' : 'none'
       image.style.width = this.fit === 'width' ? (count === 2 ? 'calc(50% - 0.25rem)' : '100%') : 'auto'
       this.row.append(image)
     }

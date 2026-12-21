@@ -1,5 +1,5 @@
 // Shared README and website captures from an isolated demo, never a household.
-import { existsSync, copyFileSync } from 'node:fs'
+import { existsSync, copyFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright-core'
@@ -42,7 +42,25 @@ export async function captureDemo(views = ['home', 'library', 'reader']) {
       console.log(`Captured ${filename} and its README preview`)
     }
 
+    const response = await context.request.get(`${base}/api/books?scope=household&pageSize=100`)
+    if (!response.ok()) throw new Error('Could not load the demo catalogue')
+    const catalogue = await response.json()
+    if (catalogue.items.length !== 26) throw new Error('Wait for all 26 verified demo books before capture')
+
     if (views.includes('home')) {
+      const selection = [
+        ['Wuthering Heights', 'Emily Brontë', 'wuthering-heights'],
+        ['Treasure Island', 'Robert Louis Stevenson', 'treasure-island'],
+        ['Black Beauty', 'Anna Sewell', 'black-beauty'],
+      ]
+      for (const [title, author, slug] of selection) {
+        const sample = catalogue.items.find((book) => book.title === title && book.authors.includes(author))
+        if (!sample) throw new Error(`Missing demo edition of ${title}`)
+        const cover = await context.request.get(`${base}/api/books/${sample.id}/cover?width=320`)
+        if (!cover.ok() || cover.headers()['content-type'] !== 'image/jpeg') throw new Error(`Missing cover for ${title}`)
+        writeFileSync(join(root, 'website/assets', `cover-${slug}.jpg`), await cover.body())
+      }
+
       await page.getByRole('region', { name: 'Picked for you books', exact: true }).waitFor()
       await page.getByRole('region', { name: 'Books from authors you follow', exact: true }).waitFor()
       await page.getByRole('region', { name: 'Based on books you liked books', exact: true }).waitFor()
@@ -62,9 +80,6 @@ export async function captureDemo(views = ['home', 'library', 'reader']) {
     }
 
     if (views.includes('reader')) {
-      const catalogueResponse = await context.request.get(`${base}/api/books?scope=household&pageSize=100`)
-      if (!catalogueResponse.ok()) throw new Error('Could not load the demo catalogue')
-      const catalogue = await catalogueResponse.json()
       const sample = catalogue.items.find((book) => book.title === 'Dracula' && book.authors.includes('Bram Stoker'))
       if (!sample) throw new Error('The prepared demo must include Dracula by Bram Stoker')
       const detailResponse = await context.request.get(`${base}/api/books/${sample.id}`)
@@ -92,8 +107,9 @@ export async function captureDemo(views = ['home', 'library', 'reader']) {
         await reader.getByRole('button', { name: 'Paper', exact: true }).click()
         await reader.getByText('Adjusting page…', { exact: true }).waitFor({ state: 'hidden' })
         if (mobile) {
-          await reader.getByRole('button', { name: 'Display settings', exact: true }).click()
-          await reader.locator('aside[aria-label="display"]').waitFor({ state: 'hidden' })
+          const display = reader.getByRole('dialog', { name: 'Display' })
+          await display.getByRole('button', { name: 'Close' }).click()
+          await display.waitFor({ state: 'hidden' })
         }
         await reader.evaluate(() => document.fonts.ready)
         await content.locator('body').evaluate(async (body) => {
