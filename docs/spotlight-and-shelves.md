@@ -107,8 +107,7 @@ distinguishes "Available in EN" from an edition's language and publication year;
 it does not label a catalogue work with an arbitrary sampled edition's date or
 language.
 
-Continue reading appears for unfinished books reported by browser or KOReader progress
-sync.
+Home puts **Continue reading** above Spotlight when there are unfinished books. The browser reloads reading progress and series status on return, on focus and after a completion change, independently of cached recommendations. Each link opens the file associated with that progress. Browser and KOReader positions are distinguished when exact handoff is unavailable.
 
 Spotlight displays at most five books, interleaving personal shelf, household
 and catalogue candidates. It scores every candidate against the complete taste

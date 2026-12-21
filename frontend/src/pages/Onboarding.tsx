@@ -21,6 +21,10 @@ import { completeOnboarding, fetchLikedBooks, fetchOnboarding, saveInterests, up
 import { type DiscoveryResult, discoverCoverUrl, likeExternalBook, searchDiscover } from '../api/discover'
 import { AuthorAvatar } from '../components/AuthorAvatar'
 import { BookCover } from '../components/BookCover'
+import { FirstBook } from '../components/FirstBook'
+import { BrandLockup } from '../components/BrandLockup'
+import { LoadingState } from '../components/ui/LoadingState'
+import { RetryNotice } from '../components/ui/RetryNotice'
 import { BrandMark } from '../components/BrandMark'
 import { ReadingInterests } from '../components/ReadingInterests'
 import { Button } from '../components/ui/Button'
@@ -39,7 +43,9 @@ const STEP_TITLES = [
 
 function AdultOnboarding() {
   const navigate = useNavigate()
-  const { user } = useAuth()
+  const { user, demo } = useAuth()
+  const [newReader, setNewReader] = useState<boolean | null>(null)
+  const [chooseInterests, setChooseInterests] = useState(false)
   const [step, setStep] = useState(0)
   const [languages, setLanguages] = useState<string[]>(() => {
     if (user?.preferredLanguages?.length) {
@@ -64,7 +70,10 @@ function AdultOnboarding() {
   const [readerSaved, setReaderSaved] = useState(false)
   const [mode, setMode] = useState<'automatic' | 'ask'>('automatic')
   const [amazonUrl, setAmazonUrl] = useState<string | null>(null)
-  const [householdBooks, setHouseholdBooks] = useState(0)
+  const [library, setLibrary] = useState<{ count: number; firstId?: number } | null>(null)
+  const [libraryError, setLibraryError] = useState(false)
+  const [libraryAttempt, setLibraryAttempt] = useState(0)
+  const householdBooks = library?.count ?? 0
   const [startWithHousehold, setStartWithHousehold] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -73,25 +82,35 @@ function AdultOnboarding() {
 
   useEffect(() => {
     let cancelled = false
-    Promise.all([fetchOnboarding(), fetchLikedBooks()]).then(([profile, preferences]) => {
+    fetchOnboarding().then((profile) => {
       if (cancelled) return
+      setNewReader(profile.onboarded === false)
       const interests = profile.interests ?? []
       setSubjects(interests)
       setSavedSubjects(interests)
-      setLiked(preferences.items?.map((book) => book.bookId) ?? [])
-      setLikedKeys(preferences.items?.flatMap((book) => book.providerKey ? [book.providerKey] : []) ?? [])
       setInterestsReady(true)
     }).catch((caught: unknown) => {
-      if (!cancelled) setInterestsError(caught instanceof ApiError ? caught.message : 'Could not load your interests.')
+      if (cancelled) return
+      setNewReader(false)
+      setInterestsError(caught instanceof ApiError ? caught.message : 'Could not load your interests.')
     })
+    fetchLikedBooks().then((preferences) => {
+      if (cancelled) return
+      setLiked(preferences.items?.map((book) => book.bookId) ?? [])
+      setLikedKeys(preferences.items?.flatMap((book) => book.providerKey ? [book.providerKey] : []) ?? [])
+    }).catch((caught: unknown) => console.warn('onboarding.liked_books_failed', caught))
     return () => { cancelled = true }
   }, [interestsAttempt])
 
   useEffect(() => {
+    let active = true
     fetchBooks('recent', 1, 1, { mine: false })
-      .then((page) => setHouseholdBooks(page.total))
-      .catch((caught: unknown) => console.warn('onboarding.household_count_failed', caught))
-  }, [])
+      .then((page) => {
+        if (active) setLibrary({ count: page.total, firstId: page.items[0]?.id })
+      })
+      .catch(() => { if (active) setLibraryError(true) })
+    return () => { active = false }
+  }, [libraryAttempt])
 
   useEffect(() => {
     fetchDefaultReader()
@@ -102,10 +121,7 @@ function AdultOnboarding() {
   useEffect(() => {
     const generation = ++authorSearchSeq.current
     const trimmed = authorQuery.trim()
-    if (trimmed.length < 3) {
-      setAuthorHits([])
-      return
-    }
+    if (trimmed.length < 3) return
     const timer = setTimeout(() => {
       searchDiscoverAuthors(trimmed)
         .then((data) => {
@@ -124,11 +140,7 @@ function AdultOnboarding() {
   useEffect(() => {
     const generation = ++bookSearchSeq.current
     const trimmed = bookQuery.trim()
-    if (trimmed.length < 3) {
-      setBookHits([])
-      setDiscoverHits([])
-      return
-    }
+    if (trimmed.length < 3) return
     const timer = setTimeout(() => {
       // Household hits render as soon as they arrive; provider hits fill in
       // underneath so taste is captured even on an empty installation.
@@ -161,14 +173,14 @@ function AdultOnboarding() {
     }
   }
 
-  async function skip() {
+  async function skip(destination = '/') {
     if (busy) return
     setBusy(true)
     setError(null)
     try {
       await completeOnboarding()
       clearSessionSearch()
-      navigate('/', { replace: true, state: { fromOnboarding: true } })
+      navigate(destination, { replace: true, state: { fromOnboarding: true } })
     } catch (caught) {
       setError(caught instanceof ApiError ? caught.message : 'Could not skip setup. Try again.')
     } finally {
@@ -220,8 +232,41 @@ function AdultOnboarding() {
     }
   }
 
+  const firstVisit = newReader && !chooseInterests && !demo
+  if (newReader === null || demo === null || (firstVisit && !library && !libraryError)) {
+    return <main className="mx-auto max-w-xl px-5 py-10"><LoadingState heading label="Checking your library…" /></main>
+  }
+  if (firstVisit) {
+    return <main className="mx-auto max-w-2xl px-5 py-5 sm:px-10 sm:py-12">
+      <header className="mb-4 flex items-center justify-between gap-3 border-b border-line pb-4 sm:mb-10">
+        <BrandLockup />
+        <span className="text-xs text-ink-muted">{user?.role === 'admin' ? 'Administrator' : 'Welcome'}</span>
+      </header>
+      {libraryError ? <RetryNotice message="We couldn’t check the library." onRetry={() => {
+        setLibraryError(false)
+        setLibraryAttempt((value) => value + 1)
+      }} /> : user?.role === 'admin' ? <FirstBook welcome firstId={library?.firstId} /> :
+        <section className="py-5 sm:py-10">
+          <h1 className="font-display text-4xl leading-tight sm:text-5xl">{householdBooks ? 'Choose from the books already at home' : 'Welcome to your shelf'}</h1>
+          <p className="mt-4 text-ink-soft">{householdBooks ? `The household library has ${householdBooks} ${householdBooks === 1 ? 'book' : 'books'}. Choose what to add to your shelf.`
+            : user?.canAcquire ? 'Search for books or ask an administrator to add files to the library.' : 'Ask an administrator to add a book to the library.'}</p>
+          {householdBooks > 0 ? <Button className="mt-5" variant="primary" disabled={busy} onClick={() => void skip('/library?scope=household')}>Browse household library</Button>
+            : user?.canRequest ? <Button className="mt-5" variant="primary" disabled={busy} onClick={() => void skip('/requests')}>Request a book</Button>
+            : user?.canAcquire && <Button className="mt-5" variant="primary" disabled={busy} onClick={() => void skip('/discover')}>Discover books</Button>}
+        </section>}
+      {error && <p role="alert" className="mb-3 text-sm text-danger">{error}</p>}
+      <div className="mt-5 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-4">
+        <p className="text-sm text-ink-muted">Personal preferences are optional.</p>
+        <div className="flex flex-wrap gap-1">
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => setChooseInterests(true)}>Choose interests</Button>
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => void skip()}>Later</Button>
+        </div>
+      </div>
+    </main>
+  }
+
   return (
-    <main className="mx-auto flex min-h-screen max-w-xl flex-col px-5 py-10">
+    <main className="mx-auto flex min-h-dvh max-w-xl flex-col px-5 pt-6">
       <div className="flex items-baseline justify-between">
         <p className="font-sans text-[11px] uppercase tracking-[0.18em] text-ink-faint">
           Welcome to Bokhylle · Step {step + 1} of {STEP_TITLES.length}
@@ -317,7 +362,7 @@ function AdultOnboarding() {
             <SearchField
               variant="compact"
               value={authorQuery}
-              onChange={setAuthorQuery}
+              onChange={(value) => { setAuthorQuery(value); setAuthorHits([]) }}
               placeholder="Search authors…"
               ariaLabel="Search authors"
             />
@@ -382,7 +427,7 @@ function AdultOnboarding() {
             <SearchField
               variant="compact"
               value={bookQuery}
-              onChange={setBookQuery}
+              onChange={(value) => { setBookQuery(value); setBookHits([]); setDiscoverHits([]) }}
               placeholder="Search books…"
               ariaLabel="Search books"
             />
@@ -601,12 +646,12 @@ function AdultOnboarding() {
         )}
       </div>
 
-      <div className="mt-8 flex items-center justify-between">
+      <div className="sticky bottom-0 z-10 mt-8 flex items-center justify-between gap-3 border-t border-line bg-canvas py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
         <Button
           variant="ghost"
           size="sm"
-          disabled={step === 0 || busy}
-          onClick={() => setStep((current) => Math.max(0, current - 1))}
+          disabled={(step === 0 && !chooseInterests) || busy}
+          onClick={() => step === 0 ? setChooseInterests(false) : setStep((current) => Math.max(0, current - 1))}
         >
           Back
         </Button>

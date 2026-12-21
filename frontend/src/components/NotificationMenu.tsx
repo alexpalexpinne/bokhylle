@@ -11,11 +11,14 @@ import {
 import { useMutation } from '../lib/useMutation'
 import { decideDemoRequest } from '../api/demo'
 import { useAuth } from '../auth/useAuth'
+import { decisionMessage, requestsChanged } from '../lib/requestDecision'
+import { BookCover } from './BookCover'
 import { Button } from './ui/Button'
 
 function notificationDestination(item: Notification, isChild: boolean, demo: boolean): string | null {
   const request = ['request', 'approved', 'declined'].includes(item.kind)
   if ((request && !(demo && !isChild)) || (isChild && !['ready', 'sent'].includes(item.kind))) {
+    if (item.requestId != null) return `/requests?request=${item.requestId}`
     const params = new URLSearchParams()
     if (item.bookId != null) params.set('book', String(item.bookId))
     if (item.acquisitionId) params.set('acquisition', item.acquisitionId)
@@ -65,7 +68,7 @@ export function NotificationMenu({
   canDecide: boolean
   markRead: () => Promise<void>
   dismiss: (id: number) => Promise<void>
-  onDecided: (id: number) => void
+  onDecided: (id: number, message: string) => void
 }) {
   const [open, setOpen] = useState(false)
   const { demo, user } = useAuth()
@@ -74,6 +77,8 @@ export function NotificationMenu({
   const triggerRef = useRef<HTMLButtonElement>(null)
   const panelId = useId()
   const decision = useMutation()
+  const [outcome, setOutcome] = useState<{ id: number, message: string } | null>(null)
+  const decisionFocus = useRef<number | 'bell' | null>(null)
   const alerts = useMutation()
   const focusAfterMutation = useRef<{ id: number | null } | null>(null)
 
@@ -82,18 +87,33 @@ export function NotificationMenu({
     const index = buttons.findIndex((button) => Number(button.dataset.dismissNotification) === id)
     const next = buttons[index + 1] ?? buttons[index - 1]
     void alerts.run(`dismiss-${id}`, () => dismiss(id), 'Could not dismiss that notification', () => {
+      if (items.some((item) => item.id === id && item.requestId === outcome?.id)) setOutcome(null)
       focusAfterMutation.current = { id: next ? Number(next.dataset.dismissNotification) : null }
     })
   }
 
   useEffect(() => {
     if (!focusAfterMutation.current || alerts.busyKey !== null) return
+    if (!open) {
+      focusAfterMutation.current = null
+      return
+    }
     const { id } = focusAfterMutation.current
     focusAfterMutation.current = null
     const next = id === null ? null : containerRef.current?.querySelector<HTMLButtonElement>(`[data-dismiss-notification="${id}"]`)
     const target = next ?? triggerRef.current
     target?.focus({ preventScroll: true })
-  }, [items, alerts.busyKey])
+  }, [items, alerts.busyKey, open])
+
+  useEffect(() => {
+    if (decision.busyKey !== null || !decisionFocus.current) return
+    const nextId = decisionFocus.current
+    decisionFocus.current = null
+    if (!open) return
+    const next = containerRef.current?.querySelector<HTMLButtonElement>(`[data-approve-request="${nextId}"]`)
+    const target = next ?? containerRef.current?.querySelector<HTMLButtonElement>('[data-approve-request]') ?? triggerRef.current
+    target?.focus()
+  }, [pendingRequestItems, decision.busyKey, open])
 
   function decide(request: BookRequest, approve: boolean) {
     void decision.run(
@@ -103,7 +123,14 @@ export function NotificationMenu({
           ? decideDemoRequest(request.id, approve ? 'approve' : 'decline')
           : approve ? approveBookRequest(request.id) : declineBookRequest(request.id),
       approve ? 'Could not approve that request' : 'Could not decline that request',
-      () => onDecided(request.id),
+      (result) => {
+        const message = decisionMessage(result.request)
+        const index = pendingRequestItems.findIndex((item) => item.id === request.id)
+        decisionFocus.current = pendingRequestItems[index + 1]?.id ?? pendingRequestItems[index - 1]?.id ?? 'bell'
+        setOutcome({ id: request.id, message })
+        onDecided(request.id, message)
+        window.dispatchEvent(new Event(requestsChanged))
+      },
     )
   }
 
@@ -137,17 +164,17 @@ export function NotificationMenu({
       <button
         ref={triggerRef}
         type="button"
-        onClick={() => setOpen((current) => !current)}
+        onClick={() => { setOutcome(null); setOpen((current) => !current) }}
         aria-expanded={open}
         aria-controls={panelId}
         aria-label={unread > 0 ? `Notifications, ${unread} unread` : 'Notifications'}
-        className="pressable relative flex h-12 w-12 items-center justify-center rounded-[3px] text-ink-soft transition-[background-color,color,transform] duration-150 ease-smooth hover:bg-surface-2 hover:text-ink sm:h-10 sm:w-10"
+        className="pressable relative flex size-[48px] items-center justify-center rounded-[3px] text-ink-soft transition-[background-color,color,transform] duration-150 ease-smooth hover:bg-surface-2 hover:text-ink sm:size-[40px]"
       >
         <Bell size={18} aria-hidden />
         {unread > 0 && (
           <span
             key={unread}
-            className="animate-pop absolute right-1 top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-accent px-1 text-[10px] font-semibold text-accent-ink"
+            className="animate-pop absolute right-[4px] top-[4px] flex h-[16px] min-w-[16px] items-center justify-center rounded-full bg-accent px-[4px] text-[10px] font-semibold text-accent-ink"
           >
             {unread > 9 ? '9+' : unread}
           </span>
@@ -180,7 +207,10 @@ export function NotificationMenu({
 
           {alerts.error && <p role="alert" className="px-4 py-2 text-xs text-danger">{alerts.error}</p>}
 
-          <div className="max-h-96 overflow-y-auto overscroll-contain">
+          <p role="status" className={outcome && !items.some((item) => item.requestId === outcome.id)
+            ? 'border-b border-line px-4 py-3 text-sm text-ink' : 'sr-only'}>{outcome?.message}</p>
+
+          <div>
             {canDecide && pendingRequestItems.length > 0 && (
               <div className="border-b border-line bg-surface-2/40 px-4 py-3">
                 <p className="text-xs font-semibold uppercase tracking-[0.14em] text-ink-muted">
@@ -190,23 +220,22 @@ export function NotificationMenu({
                 </p>
                 <ul className="mt-2 space-y-2">
                   {pendingRequestItems.map((request) => (
-                    <li key={request.id} className="flex flex-wrap items-center gap-3 sm:flex-nowrap">
+                    <li key={request.id} className="flex flex-wrap items-center gap-2">
                       <Link
                         to={demo ? `/library/${request.bookId}` : `/requests?request=${request.id}`}
                         onClick={() => setOpen(false)}
-                        className="group flex min-w-0 flex-1 basis-full items-center gap-3 rounded-[2px] sm:basis-auto"
+                        className="group flex min-w-0 flex-1 basis-full items-center gap-3 rounded-[2px]"
                       >
-                        <img
+                        <BookCover
                           src={coverUrl(request.bookId)}
-                          alt=""
+                          sizes="32px"
                           loading="lazy"
                           className="h-12 w-8 shrink-0 rounded-[2px] object-cover"
                         />
                         <div className="min-w-0 flex-1">
-                          <p className="truncate text-sm font-medium text-ink group-hover:text-accent">{request.title}</p>
-                          <p className="truncate text-xs text-ink-muted">
-                            {request.authors[0] ?? 'Unknown author'} · asked by{' '}
-                            {request.requester}
+                          <p className="text-sm font-medium text-ink [overflow-wrap:anywhere] group-hover:text-accent">{request.title}</p>
+                          <p className="text-xs text-ink-muted [overflow-wrap:anywhere]">
+                            Asked by {request.requester} · {request.authors[0] ?? 'Unknown author'}
                           </p>
                         </div>
                       </Link>
@@ -214,7 +243,8 @@ export function NotificationMenu({
                         <Button
                           variant="primary"
                           size="sm"
-                          disabled={decision.busyKey === `request-${request.id}`}
+                          disabled={decision.busyKey !== null}
+                          data-approve-request={request.id}
                           onClick={() => decide(request, true)}
                         >
                           Approve
@@ -222,7 +252,7 @@ export function NotificationMenu({
                         <Button
                           variant="ghost"
                           size="sm"
-                          disabled={decision.busyKey === `request-${request.id}`}
+                          disabled={decision.busyKey !== null}
                           onClick={() => decide(request, false)}
                         >
                           Decline
@@ -238,7 +268,7 @@ export function NotificationMenu({
                 )}
               </div>
             )}
-            {items.length === 0 ? (
+            {items.length === 0 ? !outcome && pendingRequestItems.length === 0 && (
               <p className="px-4 py-8 text-center text-sm text-ink-muted">
                 Nothing new. Books you request will report back here.
               </p>
@@ -250,7 +280,7 @@ export function NotificationMenu({
                   <div className="flex items-center gap-3">
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1">
-                        <p className="text-sm font-medium text-ink">{item.title}</p>
+                        <p className="text-sm font-medium text-ink [overflow-wrap:anywhere]">{item.requestId === outcome?.id && outcome ? outcome.message : item.title}</p>
                         <span className="shrink-0 text-xs text-ink-faint">
                           {formatWhen(item.createdAt)}
                         </span>

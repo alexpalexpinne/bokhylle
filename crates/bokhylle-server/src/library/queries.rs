@@ -5,11 +5,12 @@ use sqlx::{FromRow, QueryBuilder, Sqlite, SqlitePool};
 
 use super::metadata_fields::{self, MetadataSource, Scope};
 use crate::error::AppError;
+use crate::library::relevance::TOPIC_MAP;
 use crate::library::{relevance, subjects};
 use crate::services::sharing;
 
 const OWNED_FILTER: &str = "WHERE EXISTS (
-    SELECT 1 FROM book_files f
+    SELECT 1 FROM available_book_files f
     JOIN editions e ON e.id = f.edition_id
     WHERE e.book_id = b.id
 )";
@@ -402,7 +403,7 @@ pub(crate) async fn series_reading(
              SELECT e.book_id, p.book_file_id AS browser_file_id,
                     p.percentage, p.updated_at, 0 AS source_rank
              FROM browser_reading_positions p
-             JOIN book_files f ON f.id = p.book_file_id AND f.sha256 = p.sha256
+             JOIN available_book_files f ON f.id = p.book_file_id AND f.sha256 = p.sha256
              JOIN editions e ON e.id = f.edition_id
              WHERE p.user_id = ? AND p.completed = 0 AND p.percentage > 0
              UNION ALL
@@ -520,13 +521,13 @@ pub async fn home_series(
         }
         if let Some(next_id) = reading.next_book_id {
             let eligible: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                "WITH viewer(id) AS (SELECT ?),preferred(language) AS (SELECT lower(value) FROM json_each(?))
+                "WITH viewer(id) AS (SELECT ?),preferred(language) AS (SELECT lower(value) FROM json_each(?)), {TOPIC_MAP}
                  SELECT EXISTS(SELECT 1 FROM books b WHERE b.id=? {} {})",relevance::EXCLUSIONS,relevance::LANGUAGE_FILTER
             ))).bind(user_id).bind(&preferred).bind(next_id).fetch_one(pool).await?;
             if !eligible {
                 continue;
             }
-            let readable = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM editions e JOIN book_files f ON f.edition_id=e.id WHERE e.book_id=?)")
+            let readable = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM editions e JOIN available_book_files f ON f.edition_id=e.id WHERE e.book_id=?)")
                 .bind(next_id).fetch_one(pool).await?;
             result.push(SeriesContinuation {
                 series_id: id,
@@ -606,6 +607,7 @@ struct ProgressRow {
     source: String,
     browser_file_id: Option<i64>,
     browser_percentage: Option<f64>,
+    resume_file_id: Option<i64>,
     epub_file_id: Option<i64>,
 }
 
@@ -635,6 +637,7 @@ impl ProgressRow {
             source: self.source,
             browser_file_id: self.browser_file_id,
             browser_percentage: self.browser_percentage,
+            resume_file_id: self.resume_file_id,
             epub_file_id: self.epub_file_id,
         }
     }
@@ -715,7 +718,7 @@ impl BookFilters {
         if let Some(format) = &self.format {
             query.push(
                 " AND EXISTS (
-                    SELECT 1 FROM book_files f2
+                    SELECT 1 FROM available_book_files f2
                     JOIN editions e2 ON e2.id = f2.edition_id
                     WHERE e2.book_id = b.id AND f2.format = ",
             );
@@ -792,11 +795,11 @@ pub async fn list_books(
 ) -> Result<BookPage, AppError> {
     let page = page.max(1);
     let page_size = page_size.clamp(1, 100);
-    let offset = (page - 1) * page_size;
+    let offset = (page - 1).saturating_mul(page_size);
 
     let order = match sort {
         "title" => "b.normalized_title ASC, b.id ASC",
-        "author" => "authors ASC, b.normalized_title ASC",
+        "author" => "authors ASC, b.normalized_title ASC, b.id ASC",
         _ => "b.created_at DESC, b.id DESC",
     };
 
@@ -888,7 +891,7 @@ pub async fn book_facets_visible(
 
     let formats_sql = format!(
         "SELECT f.format AS value, count(DISTINCT e.book_id) AS count
-         FROM book_files f
+         FROM available_book_files f
          JOIN editions e ON e.id = f.edition_id
          WHERE 1=1 {scope}
          GROUP BY f.format
@@ -904,7 +907,7 @@ pub async fn book_facets_visible(
     let kinds_sql = format!(
         "SELECT b.publication_kind AS value, count(*) AS count
          FROM books b WHERE EXISTS (
-             SELECT 1 FROM book_files f JOIN editions e ON e.id = f.edition_id
+             SELECT 1 FROM available_book_files f JOIN editions e ON e.id = f.edition_id
              WHERE e.book_id = b.id
          ) {scope}
          GROUP BY b.publication_kind ORDER BY value",
@@ -921,7 +924,7 @@ pub async fn book_facets_visible(
          FROM books b
          WHERE b.language IS NOT NULL AND b.language != ''
            AND EXISTS (
-               SELECT 1 FROM book_files f
+               SELECT 1 FROM available_book_files f
                JOIN editions e ON e.id = f.edition_id
                WHERE e.book_id = b.id
            )
@@ -943,7 +946,7 @@ pub async fn book_facets_visible(
          FROM books b
          LEFT JOIN series s ON s.id = b.series_id
          WHERE EXISTS (
-               SELECT 1 FROM book_files f
+               SELECT 1 FROM available_book_files f
                JOIN editions e ON e.id = f.edition_id
                WHERE e.book_id = b.id
            )
@@ -966,7 +969,7 @@ pub async fn book_facets_visible(
          JOIN subjects s ON s.id = bs.subject_id
          JOIN subject_concepts topic ON topic.normalized_name=s.normalized_name
          WHERE EXISTS (
-             SELECT 1 FROM book_files f
+             SELECT 1 FROM available_book_files f
              JOIN editions e ON e.id = f.edition_id
              WHERE e.book_id = bs.book_id
          )
@@ -1009,28 +1012,94 @@ pub async fn search_books(
     limit: i64,
     filters: &BookFilters,
 ) -> Result<Vec<BookSummary>, AppError> {
+    search_rows(pool, query, filters, limit.clamp(1, 100), 0).await
+}
+
+pub async fn search_books_page(
+    pool: &SqlitePool,
+    query: &str,
+    page: i64,
+    page_size: i64,
+    filters: &BookFilters,
+) -> Result<BookPage, AppError> {
+    let page = page.max(1);
+    let page_size = page_size.clamp(1, 100);
+    let offset = (page - 1).saturating_mul(page_size);
+    let items = search_rows(pool, query, filters, page_size, offset).await?;
+    let total = if (items.len() as i64) < page_size && (page == 1 || !items.is_empty()) {
+        offset + items.len() as i64
+    } else if fts_query(query).is_empty() {
+        0
+    } else {
+        // Count the same visible IDs without constructing summaries or ranking again.
+        let mut count = QueryBuilder::<Sqlite>::new(
+            "SELECT count(*) FROM books b WHERE b.id IN (
+              SELECT rowid FROM books_fts WHERE books_fts MATCH ",
+        );
+        count.push_bind(fts_query(query));
+        include_series(&mut count, query, filters);
+        count.build_query_scalar().fetch_one(pool).await?
+    };
+    Ok(BookPage {
+        items,
+        total,
+        letters: Vec::new(),
+        page,
+        page_size,
+    })
+}
+
+// Series matches and every visibility/filter predicate must be identical in
+// the count, the paged results and the compact array used by other clients.
+fn include_series(builder: &mut QueryBuilder<Sqlite>, query: &str, filters: &BookFilters) {
+    builder
+        .push(
+            " UNION ALL
+          SELECT bb.id FROM books bb
+          WHERE bb.series_id IN (
+              SELECT s.id FROM series s WHERE instr(lower(s.name), lower(",
+        )
+        .push_bind(query.trim().to_string())
+        .push(")) > 0))");
+    filters.push_predicates(builder, false, " AND ");
+}
+
+async fn search_rows(
+    pool: &SqlitePool,
+    query: &str,
+    filters: &BookFilters,
+    limit: i64,
+    offset: i64,
+) -> Result<Vec<BookSummary>, AppError> {
     let fts = fts_query(query);
     if fts.is_empty() {
         return Ok(Vec::new());
     }
 
-    // Text search respects the same filters as browsing, so the active
-    // filter chips in the Library always describe the results on screen.
-    let mut query_builder = QueryBuilder::<Sqlite>::new(BOOK_SELECT);
+    // Rank each FTS hit once, including for common prefixes. IN also
+    // deduplicates books matching both the series and the title.
+    let mut query_builder = QueryBuilder::<Sqlite>::new(
+        "WITH hits AS MATERIALIZED (
+             SELECT rowid AS book_id, bm25(books_fts) AS score
+             FROM books_fts WHERE books_fts MATCH ",
+    );
     query_builder
-        .push(" WHERE (b.id IN (SELECT rowid FROM books_fts WHERE books_fts MATCH ")
         .push_bind(fts)
-        .push(") OR EXISTS (SELECT 1 FROM series s WHERE s.id = b.series_id AND instr(lower(s.name), lower(")
-        .push_bind(query.trim().to_string())
-        .push(")) > 0))");
-    filters.push_predicates(&mut query_builder, false, " AND ");
+        .push(") ")
+        .push(BOOK_SELECT)
+        .push(
+            " LEFT JOIN hits h ON h.book_id = b.id
+               WHERE b.id IN (SELECT book_id FROM hits",
+        );
+    include_series(&mut query_builder, query, filters);
     let normalized = bokhylle_core::identity::normalize_text(query);
     query_builder.push(" ORDER BY CASE WHEN b.normalized_title = ").push_bind(normalized.clone())
         .push(" THEN 0 WHEN EXISTS (SELECT 1 FROM book_authors ba JOIN authors a ON a.id = ba.author_id WHERE ba.book_id = b.id AND a.normalized_name = ")
         .push_bind(normalized.clone()).push(" ) THEN 1 WHEN instr(b.normalized_title, ").push_bind(normalized)
-        .push(") = 1 THEN 2 ELSE 3 END, COALESCE((SELECT bm25(books_fts) FROM books_fts WHERE rowid = b.id AND books_fts MATCH ")
-        .push_bind(fts_query(query)).push("), 0), b.created_at DESC, b.id DESC LIMIT ")
-        .push_bind(limit.clamp(1, 100));
+        .push(") = 1 THEN 2 ELSE 3 END, COALESCE(h.score, 0), b.created_at DESC, b.id DESC LIMIT ")
+        .push_bind(limit)
+        .push(" OFFSET ")
+        .push_bind(offset);
     let rows: Vec<BookRow> = query_builder.build_query_as().fetch_all(pool).await?;
     Ok(rows.into_iter().map(BookRow::into_summary).collect())
 }
@@ -1074,6 +1143,8 @@ pub struct ReadingProgress {
     pub source: String,
     pub browser_file_id: Option<i64>,
     pub browser_percentage: Option<f64>,
+    /// The latest readable locator's own file, when it can be identified.
+    pub resume_file_id: Option<i64>,
     pub epub_file_id: Option<i64>,
 }
 
@@ -1096,9 +1167,9 @@ pub async fn continue_reading(
     let select = BOOK_SELECT.replace(
         "FROM books b",
         ", latest.percentage, latest.updated_at,
-       latest.source, browser_last.book_file_id AS browser_file_id,
+       latest.source, latest.resume_file_id, browser_last.book_file_id AS browser_file_id,
        browser_last.percentage AS browser_percentage,
-       (SELECT f.id FROM book_files f JOIN editions e ON e.id = f.edition_id
+       (SELECT f.id FROM available_book_files f JOIN editions e ON e.id = f.edition_id
         WHERE e.book_id = b.id AND f.format = 'epub' ORDER BY f.id LIMIT 1) AS epub_file_id
        FROM books b",
     );
@@ -1110,25 +1181,30 @@ pub async fn continue_reading(
                         PARTITION BY e.book_id ORDER BY p.updated_at DESC, p.revision DESC
                     ) AS rank
              FROM browser_reading_positions p
-             JOIN book_files f ON f.id = p.book_file_id AND f.sha256 = p.sha256
+             JOIN available_book_files f ON f.id = p.book_file_id AND f.sha256 = p.sha256
              JOIN editions e ON e.id = f.edition_id
              WHERE p.user_id = ? AND p.completed = 0
                AND p.percentage > 0 AND p.percentage < 0.995
          ), activity AS (
-             SELECT rp.book_id, rp.percentage, rp.updated_at,
-                    rp.source AS source
+             SELECT rp.book_id, rp.percentage, rp.updated_at, rp.source,
+                    CASE WHEN (f.format = 'epub' AND rp.locator GLOB '/body/DocFragment*')
+                           OR (f.format IN ('pdf','cbz') AND rp.locator GLOB '[1-9]*'
+                               AND rp.locator NOT GLOB '*[^0-9]*')
+                         THEN f.id END AS resume_file_id
              FROM reading_progress rp
+             LEFT JOIN available_book_files f ON f.id = rp.book_file_id
+               AND f.edition_id IN (SELECT id FROM editions WHERE book_id = rp.book_id)
              WHERE rp.user_id = ? AND rp.book_id IS NOT NULL
                AND rp.source != 'bokhylle'
                AND rp.percentage > 0 AND rp.percentage < 0.995
              UNION ALL
-             SELECT book_id, percentage, updated_at, 'bokhylle' AS source
+             SELECT book_id, percentage, updated_at, 'bokhylle' AS source, book_file_id
              FROM browser WHERE rank = 1
          ), latest AS (
-             SELECT book_id, percentage, updated_at, source,
+             SELECT book_id, percentage, updated_at, source, resume_file_id,
                     ROW_NUMBER() OVER (
                         PARTITION BY book_id ORDER BY updated_at DESC,
-                        CASE source WHEN 'bokhylle' THEN 0 ELSE 1 END
+                        CASE source WHEN 'koreader' THEN 0 ELSE 1 END, resume_file_id DESC
                     ) AS rank
              FROM activity
          )
@@ -1172,6 +1248,7 @@ pub struct LibraryHealth {
     pub missing_languages: i64,
     pub missing_files: i64,
     pub missing_file_samples: Vec<MissingFile>,
+    pub file_issues: Vec<super::reconcile::FileIssue>,
 }
 
 #[derive(FromRow)]
@@ -1187,7 +1264,7 @@ struct HealthCounts {
 pub async fn library_health(pool: &SqlitePool) -> Result<LibraryHealth, AppError> {
     let counts: HealthCounts = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT count(*) AS books,
-                (SELECT count(*) FROM book_files) AS files,
+                (SELECT count(*) FROM available_book_files) AS files,
                 coalesce(sum(CASE WHEN has_cover = 0 THEN 1 ELSE 0 END), 0) AS missing_covers,
                 coalesce(sum(CASE WHEN has_description = 0 THEN 1 ELSE 0 END), 0) AS missing_descriptions,
                 coalesce(sum(CASE WHEN language IS NULL OR trim(language) = '' THEN 1 ELSE 0 END), 0) AS missing_languages
@@ -1198,7 +1275,7 @@ pub async fn library_health(pool: &SqlitePool) -> Result<LibraryHealth, AppError
 
     let files: Vec<(i64, String, String)> = sqlx::query_as(
         "SELECT b.id, b.title, f.path
-         FROM book_files f
+         FROM available_book_files f
          JOIN editions e ON e.id = f.edition_id
          JOIN books b ON b.id = e.book_id
          ORDER BY b.normalized_title COLLATE NOCASE, f.id",
@@ -1222,7 +1299,13 @@ pub async fn library_health(pool: &SqlitePool) -> Result<LibraryHealth, AppError
             path: path.clone(),
         })
         .collect();
+    let file_issues = sqlx::query_as("SELECT f.id AS file_id, e.book_id, b.title, f.path,
+        f.replacement_sha256, f.replacement_title, f.delete_scope FROM book_files f
+        JOIN editions e ON e.id = f.edition_id JOIN books b ON b.id = e.book_id
+        WHERE f.replacement_sha256 IS NOT NULL OR f.delete_scope IS NOT NULL ORDER BY f.id LIMIT 100")
+        .fetch_all(pool).await?;
     Ok(LibraryHealth {
+        file_issues,
         books: counts.books,
         files: counts.files,
         missing_covers: counts.missing_covers,
@@ -1253,8 +1336,8 @@ pub async fn highlight_books_visible(
     } else {
         ""
     };
-    let sql = format!("WITH viewer(id) AS (SELECT ?), preferred(language) AS (SELECT lower(value) FROM json_each(?))
-        SELECT b.id FROM books b WHERE EXISTS (SELECT 1 FROM editions e JOIN book_files f ON f.edition_id = e.id WHERE e.book_id = b.id)
+    let sql = format!("WITH viewer(id) AS (SELECT ?), preferred(language) AS (SELECT lower(value) FROM json_each(?)), {TOPIC_MAP}
+        SELECT b.id FROM books b WHERE EXISTS (SELECT 1 FROM editions e JOIN available_book_files f ON f.edition_id = e.id WHERE e.book_id = b.id)
         AND {visibility} {exclusions} {language_filter} {shelf}");
     let mut query = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
         .bind(viewer_id)
@@ -1312,7 +1395,7 @@ pub async fn get_book(pool: &SqlitePool, id: i64) -> Result<Option<BookDetail>, 
 
     let file_rows: Vec<(i64, i64, String, i64, String)> = sqlx::query_as(
         "SELECT f.id, f.edition_id, f.format, f.size, f.path
-         FROM book_files f
+         FROM available_book_files f
          JOIN editions e ON e.id = f.edition_id
          WHERE e.book_id = ? ORDER BY f.id",
     )
@@ -1483,7 +1566,7 @@ pub async fn existing_file_in_languages(
     let format = preferred_format.unwrap_or("any").to_ascii_lowercase();
     Ok(sqlx::query_scalar(
         "SELECT f.id
-         FROM book_files f
+         FROM available_book_files f
          JOIN editions e ON e.id = f.edition_id
          WHERE e.book_id = ?
            AND instr(?, ',' || COALESCE(e.language, '') || ',') > 0
@@ -1520,7 +1603,7 @@ pub async fn preferred_existing_file(
 
     Ok(sqlx::query_scalar(
         "SELECT f.id
-         FROM book_files f
+         FROM available_book_files f
          JOIN editions e ON e.id = f.edition_id
          WHERE e.book_id = ?
          ORDER BY
@@ -1585,6 +1668,16 @@ pub async fn list_authors(
     following_only: bool,
     user_id: i64,
 ) -> Result<Vec<AuthorSummary>, AppError> {
+    list_authors_limited(pool, mine, following_only, user_id, None).await
+}
+
+pub async fn list_authors_limited(
+    pool: &SqlitePool,
+    mine: Option<i64>,
+    following_only: bool,
+    user_id: i64,
+    limit: Option<i64>,
+) -> Result<Vec<AuthorSummary>, AppError> {
     let visibility = sharing::predicate("ba.book_id", user_id);
     let rows: Vec<(i64, String, i64, i64, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT a.id, a.name,
@@ -1593,7 +1686,7 @@ pub async fn list_authors(
                 COALESCE((SELECT af.auto_acquire FROM author_follows af
                  WHERE af.author_id = a.id AND af.user_id = ?), 0) AS auto_acquire,
                 count(DISTINCT CASE WHEN EXISTS (
-                    SELECT 1 FROM book_files f
+                    SELECT 1 FROM available_book_files f
                     JOIN editions e ON e.id = f.edition_id
                     WHERE e.book_id = ba.book_id
                 ) AND (
@@ -1601,7 +1694,7 @@ pub async fn list_authors(
                         SELECT 1 FROM user_books ub
                         WHERE ub.book_id = ba.book_id AND ub.user_id = ? AND ub.on_shelf = 1
                     )
-                ) AND {visibility} THEN ba.book_id END)
+                ) AND {visibility} THEN ba.book_id END) AS book_count
          FROM authors a
          LEFT JOIN book_authors ba ON ba.author_id = a.id
          WHERE ? = 0 OR EXISTS (
@@ -1609,7 +1702,8 @@ pub async fn list_authors(
              WHERE af.author_id = a.id AND af.user_id = ?
          )
          GROUP BY a.id
-         ORDER BY a.name COLLATE NOCASE"
+         HAVING following > 0 OR book_count > 0
+         ORDER BY a.name COLLATE NOCASE, a.id LIMIT ?"
     )))
     .bind(user_id)
     .bind(user_id)
@@ -1617,14 +1711,12 @@ pub async fn list_authors(
     .bind(mine)
     .bind(if following_only { 1 } else { 0 })
     .bind(user_id)
+    .bind(limit.map(|value| value.clamp(1, 100)).unwrap_or(-1))
     .fetch_all(pool)
     .await?;
 
     Ok(rows
         .into_iter()
-        // Followed authors stay manageable even with zero local books;
-        // everything else still needs at least one readable book.
-        .filter(|(_, _, following, _, book_count)| *following > 0 || *book_count > 0)
         .map(
             |(id, name, following, auto_acquire, book_count)| AuthorSummary {
                 id,
@@ -1661,7 +1753,7 @@ pub async fn get_author_visible(
          JOIN book_authors ba ON ba.book_id = b.id
          WHERE ba.author_id = ? AND {visibility}
            AND EXISTS (
-               SELECT 1 FROM book_files f
+               SELECT 1 FROM available_book_files f
                JOIN editions e ON e.id = f.edition_id
                WHERE e.book_id = b.id
            )
@@ -1688,7 +1780,6 @@ pub async fn get_author_visible(
 }
 
 pub struct DownloadTarget {
-    pub path: String,
     pub title: String,
     pub authors: Vec<String>,
     pub format: String,
@@ -1699,12 +1790,12 @@ pub async fn get_download_target(
     book_id: i64,
     file_id: i64,
 ) -> Result<Option<DownloadTarget>, AppError> {
-    let row: Option<(String, String, String, String)> = sqlx::query_as(
-        "SELECT f.path, b.title, COALESCE((
+    let row: Option<(String, String, String)> = sqlx::query_as(
+        "SELECT b.title, COALESCE((
              SELECT group_concat(a.name, ', ')
              FROM book_authors ba JOIN authors a ON a.id = ba.author_id WHERE ba.book_id = b.id
          ), ''), f.format
-         FROM book_files f
+         FROM available_book_files f
          JOIN editions e ON e.id = f.edition_id
          JOIN books b ON b.id = e.book_id
          WHERE f.id = ? AND b.id = ?",
@@ -1714,8 +1805,7 @@ pub async fn get_download_target(
     .fetch_optional(pool)
     .await?;
 
-    Ok(row.map(|(path, title, authors, format)| DownloadTarget {
-        path,
+    Ok(row.map(|(title, authors, format)| DownloadTarget {
         title,
         authors: split_authors(&authors),
         format,
@@ -1866,7 +1956,7 @@ pub async fn related_books_visible(
                {legacy_filter}
                AND {visibility}
                AND EXISTS (
-                   SELECT 1 FROM book_files f
+                   SELECT 1 FROM available_book_files f
                    JOIN editions e ON e.id = f.edition_id
                    WHERE e.book_id = b.id
                )
@@ -1906,7 +1996,7 @@ pub async fn related_books_visible(
                )
                AND {visibility}
                AND EXISTS (
-                   SELECT 1 FROM book_files f
+                   SELECT 1 FROM available_book_files f
                    JOIN editions e ON e.id = f.edition_id
                    WHERE e.book_id = b.id
                )
@@ -1973,7 +2063,7 @@ pub async fn related_books_visible(
                AND bs.book_id != ?
                AND {visibility}
                AND EXISTS (
-                   SELECT 1 FROM book_files f
+                   SELECT 1 FROM available_book_files f
                    JOIN editions e2 ON e2.id = f.edition_id
                    WHERE e2.book_id = b.id
                )
@@ -2138,21 +2228,21 @@ pub async fn home_rails(pool: &SqlitePool, user_id: i64) -> Result<Vec<HomeRail>
     let affinity = relevance::AFFINITY;
     let informative = subjects::informative_sql("topic.normalized_name");
     let request_visibility = sharing::predicate("a.book_id", user_id);
-    let sql = format!("WITH viewer(id) AS (SELECT ?), preferred(language) AS (SELECT lower(value) FROM json_each(?)),
+    let sql = format!("WITH viewer(id) AS (SELECT ?), preferred(language) AS (SELECT lower(value) FROM json_each(?)), {TOPIC_MAP},
         requests AS (
             SELECT topic.concept, count(DISTINCT a.book_id) AS count FROM acquisition_requests ar
             JOIN acquisitions a ON a.id = ar.acquisition_id JOIN book_subjects bs ON bs.book_id = a.book_id
             JOIN subjects request_subject ON request_subject.id=bs.subject_id
-            JOIN subject_concepts topic ON topic.normalized_name=request_subject.normalized_name
+            JOIN topic_map topic ON topic.normalized_name=request_subject.normalized_name
             WHERE {request_visibility} AND ar.user_id = (SELECT id FROM viewer) AND NOT EXISTS (SELECT 1 FROM user_books rejected
                 WHERE rejected.user_id = ar.user_id AND rejected.book_id = a.book_id AND rejected.preference = 'not_for_me')
             GROUP BY topic.concept
         )
         SELECT MIN(s.name), concept.concept, count(DISTINCT b.id), MAX(COALESCE(r.count, 0))
         FROM book_subjects bs JOIN subjects s ON s.id = bs.subject_id JOIN books b ON b.id = bs.book_id
-        JOIN subject_concepts concept ON concept.normalized_name = s.normalized_name
+        JOIN topic_map concept ON concept.normalized_name = s.normalized_name
         LEFT JOIN requests r ON r.concept = concept.concept
-        WHERE EXISTS (SELECT 1 FROM editions e JOIN book_files f ON f.edition_id = e.id WHERE e.book_id = b.id)
+        WHERE EXISTS (SELECT 1 FROM editions e JOIN available_book_files f ON f.edition_id = e.id WHERE e.book_id = b.id)
           AND {visibility} {personal} {exclusions} {language_filter}
         GROUP BY concept.concept HAVING count(DISTINCT b.id) >= 3");
     let candidates: Vec<(String, String, i64, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
@@ -2189,21 +2279,21 @@ pub async fn home_rails(pool: &SqlitePool, user_id: i64) -> Result<Vec<HomeRail>
     let mut rails = Vec::new();
     let liked_visibility = sharing::predicate("ub2.book_id", user_id);
     if let Some((_subject_name, normalized)) = sqlx::query_as::<_, (String, String)>(sqlx::AssertSqlSafe(format!(
-        "SELECT MIN(topic.name), c.concept FROM user_books ub
+        "WITH {TOPIC_MAP} SELECT MIN(topic.name), c.concept FROM user_books ub
          JOIN books b ON b.id=ub.book_id
          JOIN book_subjects bs ON bs.book_id=ub.book_id JOIN subjects topic ON topic.id=bs.subject_id
-         JOIN subject_concepts c ON c.normalized_name=topic.normalized_name
+         JOIN topic_map c ON c.normalized_name=topic.normalized_name
          WHERE ub.user_id=? AND ub.preference='liked' AND {visibility} AND {informative}
-           AND NOT EXISTS(SELECT 1 FROM user_subject_prefs hidden JOIN subject_concepts hc ON hc.normalized_name=hidden.normalized_name
+           AND NOT EXISTS(SELECT 1 FROM user_subject_prefs hidden JOIN topic_map hc ON hc.normalized_name=hidden.normalized_name
              WHERE hidden.user_id=ub.user_id AND hidden.hidden=1 AND hc.concept=c.concept)
          GROUP BY c.concept ORDER BY count(DISTINCT ub.book_id) DESC, MIN(topic.name) LIMIT 1"
     )))
     .bind(user_id).fetch_optional(pool).await?
     {
         let sql = format!(
-            "WITH viewer(id) AS (SELECT ?), preferred(language) AS (SELECT lower(value) FROM json_each(?)) {taste_ctes} {BOOK_SELECT}
+            "WITH viewer(id) AS (SELECT ?), preferred(language) AS (SELECT lower(value) FROM json_each(?)), {TOPIC_MAP} {taste_ctes} {BOOK_SELECT}
              WHERE EXISTS (
-                   SELECT 1 FROM book_files f
+                   SELECT 1 FROM available_book_files f
                    JOIN editions e ON e.id = f.edition_id
                    WHERE e.book_id = b.id
                )
@@ -2215,14 +2305,14 @@ pub async fn home_rails(pool: &SqlitePool, user_id: i64) -> Result<Vec<HomeRail>
                AND (
                    SELECT count(DISTINCT candidate.concept)
                    FROM book_subjects mine JOIN subjects topic ON topic.id = mine.subject_id
-                   JOIN subject_concepts candidate ON candidate.normalized_name = topic.normalized_name
+                   JOIN topic_map candidate ON candidate.normalized_name = topic.normalized_name
                    WHERE {informative} AND mine.book_id = b.id
                      AND candidate.concept IN (
                          SELECT c2.concept
                          FROM user_books ub2
                          JOIN book_subjects bs2 ON bs2.book_id = ub2.book_id
                          JOIN subjects s2 ON s2.id = bs2.subject_id
-                         JOIN subject_concepts c2 ON c2.normalized_name = s2.normalized_name
+                         JOIN topic_map c2 ON c2.normalized_name = s2.normalized_name
                          WHERE ub2.user_id = ? AND ub2.preference = 'liked' AND {liked_visibility}
                      )
                ) >= 2
@@ -2357,15 +2447,15 @@ async fn books_for_subject(
     let author_json = serde_json::to_string(&taste.authors)
         .map_err(|e| AppError::Unprocessable(e.to_string()))?;
     let sql = format!(
-        "WITH viewer(id) AS (SELECT ?), preferred(language) AS (SELECT lower(value) FROM json_each(?)) {taste_ctes} {BOOK_SELECT}
-         WHERE EXISTS (
-             SELECT 1 FROM book_subjects bs
+        "WITH viewer(id) AS (SELECT ?), preferred(language) AS (SELECT lower(value) FROM json_each(?)), {TOPIC_MAP} {taste_ctes} {BOOK_SELECT}
+         WHERE b.id IN (
+             SELECT bs.book_id FROM book_subjects bs
              JOIN subjects s ON s.id = bs.subject_id
-             JOIN subject_concepts concept ON concept.normalized_name = s.normalized_name
-             WHERE bs.book_id = b.id AND concept.concept = ?
+             JOIN topic_map concept ON concept.normalized_name = s.normalized_name
+             WHERE concept.concept = ?
          )
            AND EXISTS (
-               SELECT 1 FROM book_files f
+               SELECT 1 FROM available_book_files f
                JOIN editions e ON e.id = f.edition_id
                WHERE e.book_id = b.id
            )
@@ -2391,7 +2481,7 @@ pub async fn shelf_rails(pool: &SqlitePool, user_id: i64) -> Result<Vec<HomeRail
         "{BOOK_SELECT}
          JOIN user_books ub ON ub.book_id = b.id AND ub.user_id = ? AND ub.on_shelf = 1
          WHERE EXISTS (
-             SELECT 1 FROM book_files f
+             SELECT 1 FROM available_book_files f
              JOIN editions e ON e.id = f.edition_id
              WHERE e.book_id = b.id
          )

@@ -60,7 +60,7 @@ export function DemoActivity() {
       {error && <p role="alert" className="mt-7 border-l-2 border-danger pl-4 text-sm text-danger">{error}</p>}
       {!activity && !error && <p role="status" className="mt-8 text-sm text-ink-muted">Loading activity…</p>}
       {activity && activity.gets.length === 0 && activity.sends.length === 0 && (
-        <EmptyState className="mt-10" title="Nothing in motion yet" message="Choose a sample book in Discover and select Try Get to follow it here." />
+        <EmptyState className="mt-10" title="Nothing in motion yet" message="Add a sample book to your shelf from Discover to follow the simulated download here." />
       )}
       {activity && activity.gets.length > 0 && (
         <div className="mt-10">

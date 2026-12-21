@@ -15,7 +15,22 @@ pub struct ScannedFile {
 }
 
 pub fn scan(root: &Path) -> Result<Vec<ScannedFile>, LibraryError> {
+    // Preserve the original collection helper's empty result for an absent
+    // path. The server uses the reporting variant to distinguish an outage.
+    match scan_with_errors(root) {
+        Err(LibraryError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+            Ok(Vec::new())
+        }
+        result => result.map(|(files, _)| files),
+    }
+}
+
+/// An unreadable root is not an empty library. Report inaccessible subtrees
+/// separately so a partial walk cannot prove a file has only one new location.
+pub fn scan_with_errors(root: &Path) -> Result<(Vec<ScannedFile>, usize), LibraryError> {
+    std::fs::read_dir(root)?;
     let mut files = Vec::new();
+    let mut errors = 0;
 
     let entries = WalkDir::new(root)
         .follow_links(false)
@@ -27,7 +42,11 @@ pub fn scan(root: &Path) -> Result<Vec<ScannedFile>, LibraryError> {
     for entry in entries {
         let entry = match entry {
             Ok(entry) => entry,
-            Err(_) => continue,
+            Err(error) if error.depth() == 0 => return Err(std::io::Error::from(error).into()),
+            Err(_) => {
+                errors += 1;
+                continue;
+            }
         };
 
         if !entry.file_type().is_file() {
@@ -48,15 +67,12 @@ pub fn scan(root: &Path) -> Result<Vec<ScannedFile>, LibraryError> {
             continue;
         };
 
-        let metadata = entry.metadata().ok();
-        let size = metadata
-            .as_ref()
-            .map(|metadata| metadata.len())
-            .unwrap_or(0);
-        let modified = metadata
-            .as_ref()
-            .and_then(|metadata| metadata.modified().ok())
-            .and_then(system_time_to_epoch);
+        let Ok(metadata) = entry.metadata() else {
+            errors += 1;
+            continue;
+        };
+        let size = metadata.len();
+        let modified = metadata.modified().ok().and_then(system_time_to_epoch);
 
         files.push(ScannedFile {
             path: entry.path().to_path_buf(),
@@ -67,7 +83,7 @@ pub fn scan(root: &Path) -> Result<Vec<ScannedFile>, LibraryError> {
     }
 
     files.sort_by(|left, right| left.path.cmp(&right.path));
-    Ok(files)
+    Ok((files, errors))
 }
 
 fn is_ignored_dir(name: &str) -> bool {
@@ -133,5 +149,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let files = scan(&dir.path().join("does-not-exist")).unwrap();
         assert!(files.is_empty());
+        assert!(
+            matches!(scan_with_errors(&dir.path().join("does-not-exist")), Err(LibraryError::Io(error)) if error.kind()==std::io::ErrorKind::NotFound)
+        );
     }
 }

@@ -96,9 +96,9 @@ export function AccountMenu() {
         aria-expanded={open}
         aria-controls={panelId}
         aria-label="Account menu"
-        className="pressable flex min-h-12 items-center gap-1.5 rounded-[3px] p-1 pr-2 text-ink-soft transition-[background-color,color,transform] duration-150 ease-smooth hover:bg-surface-2 hover:text-ink sm:min-h-10"
+        className="pressable flex min-h-[48px] items-center gap-[6px] rounded-[3px] p-[4px] pr-[8px] text-ink-soft transition-[background-color,color,transform] duration-150 ease-smooth hover:bg-surface-2 hover:text-ink sm:min-h-[40px]"
       >
-        <ProfileAvatar user={user} className="h-8 w-8 text-xs font-semibold" />
+        <ProfileAvatar user={user} className="h-[32px] w-[32px] text-xs font-semibold" />
         <ChevronDown size={14} className={open ? 'rotate-180 transition-transform' : 'transition-transform'} />
       </button>
 

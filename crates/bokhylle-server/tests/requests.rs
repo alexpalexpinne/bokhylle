@@ -240,6 +240,8 @@ async fn children_request_and_adults_approve_or_decline() {
         request(&test_app, "GET", "/api/notifications", &parent, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(parent_notifications["pendingRequests"], 1);
+    assert_eq!(parent_notifications["items"][0]["requestId"], request_id);
+    assert_eq!(parent_notifications["unread"], 1);
     assert_eq!(
         parent_notifications["pendingRequestItems"][0]["requester"], "emma",
         "the approval menu needs who asked: {parent_notifications}"
@@ -297,6 +299,11 @@ async fn children_request_and_adults_approve_or_decline() {
         "a decided request leaves the approval menu: {parent_notifications}"
     );
 
+    assert_eq!(parent_notifications["unread"], 0);
+    assert_eq!(
+        parent_notifications["items"][0]["title"],
+        "Approved for acquisition · Requested Book"
+    );
     let (requester, source, deliver_on_ready): (i64, String, i64) = sqlx::query_as(
         "SELECT ar.user_id, ar.source, ar.deliver_on_ready FROM acquisition_requests ar WHERE ar.acquisition_id = ?",
     )
@@ -365,6 +372,17 @@ async fn children_request_and_adults_approve_or_decline() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(declined["request"]["phase"], "declined");
+    let (_, alerts) = request(&test_app, "GET", "/api/notifications", &parent, None).await;
+    assert_eq!(alerts["unread"], 0);
+    assert_eq!(alerts["items"][0]["requestId"], alex_request);
+    assert_eq!(
+        alerts["items"][0]["title"],
+        "Request declined · Requested Book"
+    );
+    assert_eq!(
+        alerts["items"][1]["title"],
+        "Approved for acquisition · Requested Book"
+    );
     let acquisitions: i64 =
         sqlx::query_scalar("SELECT count(*) FROM acquisitions WHERE book_id = 1")
             .fetch_one(&test_app.state.db)
@@ -681,15 +699,15 @@ async fn administrator_approval_reuses_a_household_copy_and_manages_the_rest() {
         .fetch_one(&test_app.state.db)
         .await
         .unwrap();
-    let copy_dir = tempfile::tempdir().unwrap();
-    let copy_path = copy_dir.path().join("request-copy.epub");
+    let copy_path = test_app.state.paths.library_root.join("request-copy.epub");
     std::fs::write(&copy_path, b"fixture book").unwrap();
     sqlx::query(
         "INSERT INTO book_files (edition_id, path, format, size, sha256)
-         VALUES (?, ?, 'epub', 12, 'request-copy')",
+         VALUES (?, ?, 'epub', 12, ?)",
     )
     .bind(edition_id)
     .bind(copy_path.to_str().unwrap())
+    .bind(bokhylle_server::library::hash_file(&copy_path).unwrap())
     .execute(&test_app.state.db)
     .await
     .unwrap();

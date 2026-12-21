@@ -242,7 +242,7 @@ export default async function discover(page, { base }) {
   )
   const readyCard = page.locator('article').filter({ hasText: 'Ready Mock' })
   await readyCard.getByRole('button', { name: /^Get$/ }).click()
-  await readyCard.getByText('In library').waitFor({ timeout: 8000 })
+  await readyCard.getByText('Available in the household library').waitFor({ timeout: 8000 })
   expect(
     (await readyCard.getByText('On its way').count()) === 0,
     'a READY duplicate must not be shown as downloading',

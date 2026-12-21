@@ -25,6 +25,11 @@ import browseRestorationSpec from './specs/browse-restoration.mjs'
 import browsingErrorsSpec from './specs/browsing-errors.mjs'
 import profileAppearanceSpec from './specs/profile-appearance.mjs'
 import searchStatesSpec from './specs/search-states.mjs'
+import loadingStatesSpec from './specs/loading-states.mjs'
+import householdBookcaseSpec from './specs/household-bookcase.mjs'
+import libraryJourneySpec from './specs/library-journey.mjs'
+import firstBookSpec from './specs/first-book.mjs'
+import libraryControlsSpec from './specs/library-controls.mjs'
 import searchCancellationSpec from './specs/search-cancellation.mjs'
 import profileHelpSpec from './specs/profile-help.mjs'
 import chunkRecoverySpec from './specs/chunk-recovery.mjs'
@@ -34,6 +39,7 @@ import profileMarksSpec from './specs/profile-marks.mjs'
 import bookDetailSpec from './specs/book-detail.mjs'
 import bookSharingSpec from './specs/book-sharing.mjs'
 import versionChoicesSpec from './specs/version-choices.mjs'
+import readingSpec from './specs/reading.mjs'
 import discoverActionsSpec from './specs/discover-actions.mjs'
 import notificationsSpec from './specs/notifications.mjs'
 import downloadReviewSpec from './specs/download-review.mjs'
@@ -84,6 +90,7 @@ const allSpecs = [
   { name: 'requests', run: requestsSpec, auth: true },
   { name: 'activity', run: activitySpec, auth: true },
   { name: 'library', run: librarySpec, auth: true },
+  { name: 'reading', run: readingSpec, auth: false, viewport: MOBILE },
   { name: 'readers', run: readersSpec, auth: true },
   { name: 'family', run: familySpec, auth: true },
   { name: 'mobile', run: mobileSpec, auth: true, viewport: MOBILE },
@@ -96,9 +103,14 @@ const allSpecs = [
   { name: 'home-feedback', run: homeFeedbackSpec, auth: false },
   { name: 'recommendations', run: recommendationsSpec, auth: false },
   { name: 'browse-restoration', run: browseRestorationSpec, auth: false },
+  { name: 'library-journey', run: libraryJourneySpec, auth: false },
+  { name: 'first-book', run: firstBookSpec, auth: false, viewport: MOBILE },
+  { name: 'library-controls', run: libraryControlsSpec, auth: false },
   { name: 'browsing-errors', run: browsingErrorsSpec, auth: false },
   { name: 'profile-appearance', run: profileAppearanceSpec, auth: false },
   { name: 'search-states', run: searchStatesSpec, auth: false },
+  { name: 'loading-states', run: loadingStatesSpec, auth: false },
+  { name: 'household-bookcase', run: householdBookcaseSpec, auth: false },
   { name: 'search-cancellation', run: searchCancellationSpec, auth: false },
   { name: 'profile-help', run: profileHelpSpec, auth: false },
   { name: 'chunk-recovery', run: chunkRecoverySpec, auth: false },

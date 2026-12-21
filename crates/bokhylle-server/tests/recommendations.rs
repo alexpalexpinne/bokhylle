@@ -657,8 +657,11 @@ async fn interest(app: &common::TestApp, user: i64, topic: &str) {
 
 #[tokio::test]
 async fn complete_taste_ranks_the_entire_provider_pool_and_counts_aliases_once() {
+    // Spotlight searches the strongest interest every day and rotates the rest
+    // daily. Equal interests sort by name, so the weak pool uses "Fantasy" to
+    // reach the provider on every date.
     let mut books: Vec<_> = (0..35)
-        .map(|i| metadata(&format!("weak-{i}"), &["Space opera"]))
+        .map(|i| metadata(&format!("weak-{i}"), &["Fantasy"]))
         .collect();
     books.push(metadata(
         "best",

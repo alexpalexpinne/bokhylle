@@ -260,6 +260,7 @@ pub async fn mark_approved_tx(
 }
 
 pub async fn mark_declined(pool: &SqlitePool, id: i64, decider_id: i64) -> Result<bool, AppError> {
+    let mut tx = pool.begin().await?;
     let updated = sqlx::query(
         "UPDATE book_requests
          SET status = 'declined', decided_by = ?, decided_at = unixepoch(), updated_at = unixepoch()
@@ -267,7 +268,13 @@ pub async fn mark_declined(pool: &SqlitePool, id: i64, decider_id: i64) -> Resul
     )
     .bind(decider_id)
     .bind(id)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
-    Ok(updated.rows_affected() > 0)
+    if updated.rows_affected() == 0 {
+        return Ok(false);
+    }
+    crate::notifications::resolve_request(&mut tx, id, crate::notifications::Decision::Declined)
+        .await?;
+    tx.commit().await?;
+    Ok(true)
 }

@@ -1,21 +1,22 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { Navigate, useLocation, useNavigate } from 'react-router-dom'
+import { Navigate, useLocation } from 'react-router-dom'
+import { loginDestination } from '../auth/loginDestination'
 import { ApiError } from '../api/client'
 import { type AuthMode, type LoginUser, fetchLoginUsers } from '../api/auth'
 import { BrandLockup } from '../components/BrandLockup'
+import { AppLoadingState } from '../components/ContentSkeletons'
 import { Button } from '../components/ui/Button'
 import { useAuth } from '../auth/useAuth'
 import { LoginProfileButton } from './login/LoginProfileButton'
 import { loginMotion, useLoginMotion } from './login/useLoginMotion'
 
 const demoProfiles = [
-  { kind: 'adult', username: 'demo-adult', displayName: 'Adult reader', avatarUrl: null, avatarPreset: null },
-  { kind: 'child', username: 'demo-child', displayName: 'Child reader', avatarUrl: null, avatarPreset: null },
+  { kind: 'adult', username: 'demo-adult', displayName: 'Adult reader', avatarUrl: null, avatarPreset: 'owl' },
+  { kind: 'child', username: 'demo-child', displayName: 'Child reader', avatarUrl: null, avatarPreset: 'fox' },
 ] as const
 
 export function Login() {
   const { user, loading, login, demo, enterDemo } = useAuth()
-  const navigate = useNavigate()
   const location = useLocation()
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
@@ -102,8 +103,8 @@ export function Login() {
     profileButton?.focus({ preventScroll: true })
   }
 
-  if (!loading && user) return <Navigate to="/" replace />
-  if (demo === null) return <main className="flex min-h-screen items-center justify-center text-sm text-ink-muted" role="status">Opening Bokhylle…</main>
+  if (!loading && user) return <Navigate to={loginDestination(location.state)} replace />
+  if (demo === null) return <main><AppLoadingState label="Opening Bokhylle…" /></main>
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -112,8 +113,6 @@ export function Login() {
     setError(null)
     try {
       await login(username, password, remember)
-      const state = location.state as { from?: { pathname?: string } } | null
-      navigate(state?.from?.pathname ?? '/', { replace: true })
     } catch (caught) {
       const fallback = mode === 'pin' ? 'Incorrect PIN' : mode === 'password' ? 'Incorrect password' : 'Incorrect PIN or password'
       setError(caught instanceof ApiError && caught.status !== 401 ? caught.message : fallback)
@@ -129,7 +128,6 @@ export function Login() {
     setError(null)
     try {
       await enterDemo(profile)
-      navigate('/', { replace: true })
     } catch (caught) {
       setError(caught instanceof ApiError ? caught.message : 'Could not enter the demo')
     } finally {

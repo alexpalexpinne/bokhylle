@@ -4,6 +4,7 @@ import { BrandMark } from './BrandMark'
 type BookCoverProps = {
   src: string
   className?: string
+  sizes?: string
   decorative?: boolean
   loading?: 'lazy' | 'eager'
   fetchPriority?: 'high' | 'low' | 'auto'
@@ -14,6 +15,7 @@ type BookCoverProps = {
 export function BookCover({
   src,
   className = '',
+  sizes = '(min-width: 900px) 144px, (min-width: 640px) 128px, 118px',
   decorative = false,
   loading = 'lazy',
   fetchPriority,
@@ -34,8 +36,13 @@ export function BookCover({
     )
   }
 
+  // Only local library artwork accepts size hints. Provider and demo
+  // URLs with their own parameters retain their exact original request.
+  const responsive = /^\/api\/books\/\d+\/cover$/.test(src)
   return (
     <img
+      sizes={responsive ? sizes : undefined}
+      srcSet={responsive ? `${src}?width=160 160w, ${src}?width=320 320w, ${src}?width=640 640w` : undefined}
       src={src}
       alt=""
       loading={loading}

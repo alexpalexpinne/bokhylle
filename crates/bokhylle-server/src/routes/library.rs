@@ -4,8 +4,6 @@ use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
-use tower::ServiceExt;
-use tower_http::services::ServeFile;
 
 use super::image_cache;
 use crate::AppState;
@@ -102,6 +100,8 @@ async fn is_child(state: &AppState, user_id: i64) -> Result<bool, AppError> {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BooksQuery {
+    /// Full-text search with the same BookPage response as browsing.
+    pub q: Option<String>,
     pub sort: Option<String>,
     pub mine: Option<bool>,
     /// Administrators may browse a child's shelf by id; children stay self-scoped.
@@ -135,14 +135,26 @@ pub async fn list_books(
         letter: query
             .letter
             .as_deref()
-            .map(|value| value.trim().to_ascii_lowercase())
-            .filter(|value| value.len() == 1 && value.chars().all(|c| c.is_ascii_alphabetic())),
+            .map(bokhylle_core::identity::normalize_text)
+            .filter(|value| value.chars().count() == 1),
         subject: query.subject.filter(|value| !value.is_empty()),
         collection: query.collection,
         missing: query
             .missing
             .filter(|value| matches!(value.as_str(), "cover" | "description" | "language")),
     };
+    if let Some(text) = query.q.as_deref().map(str::trim).filter(|q| !q.is_empty()) {
+        return Ok(Json(
+            queries::search_books_page(
+                &state.db,
+                text,
+                query.page.unwrap_or(1),
+                query.page_size.unwrap_or(24),
+                &filters,
+            )
+            .await?,
+        ));
+    }
     let mut page = queries::list_books(
         &state.db,
         &sort,
@@ -514,7 +526,8 @@ pub async fn list_authors(
         scope_of(&query, user.id)
     };
     Ok(Json(
-        queries::list_authors(&state.db, mine, following_only, user.id).await?,
+        queries::list_authors_limited(&state.db, mine, following_only, user.id, query.limit)
+            .await?,
     ))
 }
 
@@ -633,7 +646,7 @@ pub(crate) async fn author_hits(
                 (SELECT COUNT(DISTINCT ba.book_id) FROM book_authors ba
                  JOIN books b ON b.id = ba.book_id
                  WHERE ba.author_id = a.id
-                   AND EXISTS (SELECT 1 FROM book_files f
+                   AND EXISTS (SELECT 1 FROM available_book_files f
                                JOIN editions e ON e.id = f.edition_id
                                WHERE e.book_id = b.id)
                    AND {visibility})
@@ -1266,7 +1279,7 @@ pub async fn author_profile(
                 SELECT 1 FROM book_authors ba
                 JOIN user_books ub ON ub.book_id = ba.book_id
                 JOIN editions e ON e.book_id = ba.book_id
-                JOIN book_files f ON f.edition_id = e.id
+                JOIN available_book_files f ON f.edition_id = e.id
                 WHERE ba.author_id = ? AND ub.user_id = ? AND ub.on_shelf = 1
             )",
         )
@@ -1386,17 +1399,10 @@ pub async fn download_file(
     Path((book_id, file_id)): Path<(i64, i64)>,
     request: Request,
 ) -> Result<Response, AppError> {
-    crate::services::sharing::require_access(&state.db, user.id, book_id).await?;
+    let file = reader::readable_file(&state, &user, book_id, file_id).await?;
     let target = queries::get_download_target(&state.db, book_id, file_id)
         .await?
         .ok_or_else(|| AppError::NotFound("file not found".to_string()))?;
-
-    if !tokio::fs::metadata(&target.path)
-        .await
-        .is_ok_and(|metadata| metadata.is_file())
-    {
-        return Err(AppError::NotFound("file is missing on disk".to_string()));
-    }
 
     let author = target.authors.first().cloned().unwrap_or_default();
     let filename = if author.is_empty() {
@@ -1405,18 +1411,7 @@ pub async fn download_file(
         format!("{} - {}.{}", target.title, author, target.format)
     };
 
-    let service = ServeFile::new(&target.path);
-    let response = service
-        .oneshot(request)
-        .await
-        .expect("serve file is infallible");
-
-    let (mut parts, body) = response.into_parts();
-    parts
-        .headers
-        .insert(header::CONTENT_DISPOSITION, content_disposition(&filename));
-
-    Ok(Response::from_parts(parts, axum::body::Body::new(body)))
+    super::book_stream::serve(file, request, content_disposition(&filename)).await
 }
 
 pub async fn content_file(
@@ -1426,28 +1421,7 @@ pub async fn content_file(
     request: Request,
 ) -> Result<Response, AppError> {
     let file = reader::readable_file(&state, &user, book_id, file_id).await?;
-    let response = ServeFile::new(&file.path)
-        .oneshot(request)
-        .await
-        .expect("serve file is infallible");
-    let (mut parts, body) = response.into_parts();
-    parts.headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static(match file.format {
-            bokhylle_core::BookFormat::Epub => "application/epub+zip",
-            bokhylle_core::BookFormat::Pdf => "application/pdf",
-            bokhylle_core::BookFormat::Cbz => "application/vnd.comicbook+zip",
-        }),
-    );
-    parts.headers.insert(
-        header::CONTENT_DISPOSITION,
-        HeaderValue::from_static("inline"),
-    );
-    parts.headers.insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("private, no-store"),
-    );
-    Ok(Response::from_parts(parts, axum::body::Body::new(body)))
+    super::book_stream::serve(file, request, HeaderValue::from_static("inline")).await
 }
 
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
@@ -1465,11 +1439,12 @@ pub async fn cbz_manifest(
     if file.format != bokhylle_core::BookFormat::Cbz {
         return Err(AppError::NotFound("comic file not found".into()));
     }
-    let pages =
-        tokio::task::spawn_blocking(move || bokhylle_library::extract::cbz::pages(&file.path))
-            .await
-            .map_err(|error| AppError::Unavailable(error.to_string()))?
-            .map_err(|_| AppError::Unprocessable("CBZ cannot be read".into()))?;
+    let pages = tokio::task::spawn_blocking(move || {
+        bokhylle_library::extract::cbz::pages_from_file(&file.path, file.handle)
+    })
+    .await
+    .map_err(|error| AppError::Unavailable(error.to_string()))?
+    .map_err(|_| AppError::Unprocessable("CBZ cannot be read".into()))?;
     Ok(Json(ComicManifest { pages: pages.len() }))
 }
 
@@ -1483,7 +1458,7 @@ pub async fn cbz_page(
         return Err(AppError::NotFound("comic file not found".into()));
     }
     let (bytes, mime) = tokio::task::spawn_blocking(move || {
-        bokhylle_library::extract::cbz::read_page(&file.path, page)
+        bokhylle_library::extract::cbz::read_page_from_file(&file.path, file.handle, page)
     })
     .await
     .map_err(|error| AppError::Unavailable(error.to_string()))?
@@ -1556,10 +1531,18 @@ pub async fn set_reading_direction(
     ))
 }
 
+#[derive(Deserialize, schemars::JsonSchema)]
+pub struct CoverQuery {
+    /// Preferred raster width in pixels. Omit for the original artwork.
+    /// Supported widths are 160, 320 and 640.
+    width: Option<u32>,
+}
+
 pub async fn get_cover(
     AuthUser(user): AuthUser,
     State(state): State<AppState>,
     Path(id): Path<i64>,
+    Query(query): Query<CoverQuery>,
 ) -> Result<Response, AppError> {
     crate::services::sharing::require_access(&state.db, user.id, id).await?;
     if is_child(&state, user.id).await?
@@ -1571,22 +1554,22 @@ pub async fn get_cover(
         .await?
         .ok_or_else(|| AppError::NotFound("book not found".to_string()))?;
 
-    if let Some(cover_path) = target.cover_path
-        && let Ok(bytes) = tokio::fs::read(&cover_path).await
-        && bokhylle_library::covers::usable_cover(&bytes)
+    if !matches!(query.width, None | Some(160 | 320 | 640)) {
+        return Err(AppError::BadRequest(
+            "Cover width must be 160, 320 or 640.".into(),
+        ));
+    }
+    let cover = super::cover_sizes::Cover {
+        config: &state.paths.config_dir,
+        width: query.width,
+        title: &target.title,
+        authors: &target.authors,
+    };
+
+    if let Some(path) = target.cover_path
+        && let Some(response) = cover.file(path.as_ref(), content_type_for(&path)).await
     {
-        let content_type = content_type_for(&cover_path);
-        return Ok((
-            [
-                (header::CONTENT_TYPE, HeaderValue::from_static(content_type)),
-                (
-                    header::CACHE_CONTROL,
-                    HeaderValue::from_static("private, no-store"),
-                ),
-            ],
-            bytes,
-        )
-            .into_response());
+        return Ok(response);
     }
 
     let manual: bool = sqlx::query_scalar(
@@ -1597,30 +1580,18 @@ pub async fn get_cover(
     .fetch_one(&state.db)
     .await?;
     if manual {
-        return Ok(library_cover_placeholder(&target.title, &target.authors));
+        return Ok(cover.placeholder());
     }
 
     // Repair older acquisitions too: a saved catalogue identity survives the
     // switch from Discover to the library, even when a work has no ISBN.
     match crate::library::covers::restore(&state, id).await {
         Ok(Some(path)) => {
-            if let Ok(bytes) = tokio::fs::read(&path).await
-                && bokhylle_library::covers::usable_cover(&bytes)
+            if let Some(response) = cover
+                .file(&path, content_type_for(&path.to_string_lossy()))
+                .await
             {
-                return Ok((
-                    [
-                        (
-                            header::CONTENT_TYPE,
-                            HeaderValue::from_static(content_type_for(&path.to_string_lossy())),
-                        ),
-                        (
-                            header::CACHE_CONTROL,
-                            HeaderValue::from_static("private, no-store"),
-                        ),
-                    ],
-                    bytes,
-                )
-                    .into_response());
+                return Ok(response);
             }
         }
         Ok(None) => {}
@@ -1632,20 +1603,8 @@ pub async fn get_cover(
         let covers_dir = state.paths.config_dir.join("artwork").join("covers");
         let cached_path = covers_dir.join(format!("ol-isbn-{isbn}.jpg"));
 
-        if let Ok(bytes) = tokio::fs::read(&cached_path).await
-            && bokhylle_library::covers::usable_cover(&bytes)
-        {
-            return Ok((
-                [
-                    (header::CONTENT_TYPE, HeaderValue::from_static("image/jpeg")),
-                    (
-                        header::CACHE_CONTROL,
-                        HeaderValue::from_static("private, no-store"),
-                    ),
-                ],
-                bytes,
-            )
-                .into_response());
+        if let Some(response) = cover.file(&cached_path, "image/jpeg").await {
+            return Ok(response);
         }
 
         match state.metadata.fetch_cover_by_isbn(isbn).await {
@@ -1653,17 +1612,7 @@ pub async fn get_cover(
                 if let Err(error) = image_cache::write_atomic(&cached_path, &bytes).await {
                     tracing::warn!(%error, %isbn, "library.cover.cache_write_failed");
                 }
-                return Ok((
-                    [
-                        (header::CONTENT_TYPE, HeaderValue::from_static("image/jpeg")),
-                        (
-                            header::CACHE_CONTROL,
-                            HeaderValue::from_static("private, no-store"),
-                        ),
-                    ],
-                    bytes,
-                )
-                    .into_response());
+                return Ok(cover.download(bytes).await);
             }
             Ok(_) => {}
             Err(error) => {
@@ -1672,22 +1621,7 @@ pub async fn get_cover(
         }
     }
 
-    Ok(library_cover_placeholder(&target.title, &target.authors))
-}
-
-fn library_cover_placeholder(title: &str, authors: &[String]) -> Response {
-    let placeholder = bokhylle_library::covers::placeholder_svg(title, authors);
-    (
-        [
-            (
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("image/svg+xml"),
-            ),
-            (header::CACHE_CONTROL, HeaderValue::from_static("no-cache")),
-        ],
-        placeholder,
-    )
-        .into_response()
+    Ok(cover.placeholder())
 }
 
 pub async fn start_scan(
@@ -1701,8 +1635,17 @@ pub async fn start_scan(
     Ok(StatusJson(ScanStarted { status: "started" }))
 }
 
-pub async fn scan_status(_user: AuthUser, State(state): State<AppState>) -> Json<ScanStatus> {
-    Json(state.scan_state.status())
+pub async fn scan_status(
+    AuthUser(user): AuthUser,
+    State(state): State<AppState>,
+) -> Json<ScanStatus> {
+    let mut status = state.scan_state.status();
+    if user.role == crate::auth::Role::Admin {
+        status.library_folder = Some(state.paths.library_root.display().to_string());
+    } else if status.error.is_some() {
+        status.error = Some("Scan failed. Ask an administrator to check the library.".into());
+    }
+    Json(status)
 }
 
 fn content_disposition(filename: &str) -> HeaderValue {

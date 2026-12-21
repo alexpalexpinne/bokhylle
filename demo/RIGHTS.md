@@ -26,6 +26,19 @@ and a place name in chapter 76 of *Moby Dick*. Other changes update release
 metadata, subject punctuation, the colophon, and title-page accessibility
 markup. The updated exact-file SHA-256 values are recorded in `books.tsv`.
 
+Rechecked the compatible EPUB files on 2026-12-21. All 26 archives changed.
+The new files have the same work identifiers, authors, credited cover artists,
+illustrators, languages, publisher, rights declarations and cover image bytes
+as the reviewed September set. The *Black Beauty* transcriber credit expands
+A. Light to Alan R. Light. *Alice’s Adventures in Wonderland* revision
+`22e9577` has resized versions of the same 42 John Tenniel illustrations
+and a changed high-resolution title page. The update also includes editorial
+corrections, collection metadata, subject punctuation, style and markup changes.
+The exact new file pins are in `books.tsv`. The website shelf uses copies of
+the covers for *Wuthering Heights*, *Treasure Island* and *Black Beauty*
+served at 320 pixels wide by the isolated demo. The software checks and file
+comparisons do not determine rights in a particular hosting jurisdiction.
+
 Hosting in Finland was also reviewed on 2026-09-30 against the same 26 pinned
 EPUBs. Section 43 of the [Finnish Copyright Act](https://www.finlex.fi/en/legislation/translations/1961/eng/404)
 uses the end of the 70th year after the author's death, including the last

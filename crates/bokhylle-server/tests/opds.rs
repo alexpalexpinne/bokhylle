@@ -63,16 +63,40 @@ async fn opds_feed_advertises_the_real_file_type_and_challenges_anonymous_reques
         .fetch_one(&app.state.db)
         .await
         .unwrap();
+    let path = app.state.paths.library_root.join("opds.pdf");
+    std::fs::write(&path, b"sample PDF").unwrap();
     sqlx::query(
         "INSERT INTO book_files (edition_id, path, format, size, sha256)
-         VALUES (?, '/tmp/opds.pdf', 'pdf', 10, 'opds-pdf')",
+         VALUES (?, ?, 'pdf', 10, ?)",
     )
     .bind(edition_id)
+    .bind(path.to_str().unwrap())
+    .bind(bokhylle_server::library::hash_file(&path).unwrap())
     .execute(&app.state.db)
     .await
     .unwrap();
 
     let auth = format!("Basic {}", base64(&format!("any:{token}")));
+    let download = || {
+        app.router.clone().oneshot(
+            Request::builder()
+                .uri(format!("/opds/books/{book_id}/download"))
+                .header(header::AUTHORIZATION, &auth)
+                .header(header::RANGE, "bytes=7-")
+                .body(Body::empty())
+                .unwrap(),
+        )
+    };
+    let copy = download().await.unwrap();
+    assert_eq!(copy.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(copy.headers()[header::CONTENT_TYPE], "application/pdf");
+    assert_eq!(copy.headers()[header::CACHE_CONTROL], "private, no-store");
+    assert_eq!(
+        axum::body::to_bytes(copy.into_body(), 100).await.unwrap(),
+        b"PDF".as_slice()
+    );
+    std::fs::write(&path, b"second PDF").unwrap();
+    assert_eq!(download().await.unwrap().status(), StatusCode::CONFLICT);
     let response = app
         .router
         .clone()

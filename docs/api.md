@@ -155,6 +155,17 @@ unfinished placements, pending cleanup, files in review, and the last journaled
 error. The route requires an administrator. Cleanup recovery continues when
 new watch-folder imports are disabled.
 
+Library and administration changes in the source build include the following.
+
+- `GET /api/books?q=...&page=...&pageSize=...` returns a ranked page and a scope-filtered total. `GET /api/books/search` keeps its array response. `GET /api/authors?limit=16` bounds a preview after visibility filtering. Omitting the limit lists all visible authors.
+- `GET /api/books/{id}/cover?width=160` accepts 160, 320 or 640. Without a width it serves the original. Supported large covers are downscaled on demand. Authorization applies on every request, including cache hits.
+- `GET /api/library/scan/status` includes the configured `libraryFolder` for administrators. Results include `moved` and `needsReview`. `GET /api/admin/library-health` lists pending replacements and incomplete deletions in `fileIssues`. `POST /api/admin/library-health/files/{file_id}` accepts `sha256` for the reviewed bytes and `action` of `revision` or `separate`.
+- `GET /api/admin/library-health/series` previews eligible EPUB corrections. Pass `after` from a previous `nextAfter` to continue. POST to the same path with `bookId` and the preview’s `version` to apply a single correction after checking the source again.
+- Administrator file and book deletion can return a conflict or a storage error. Retry the same DELETE after addressing the cause. [Library maintenance](operations.md#library-maintenance) explains the availability and recovery rules.
+- A request notification may include `requestId`. Use that ID to distinguish requests for a shared title. A decision marks only the corresponding approval alerts read.
+
+The browser reader, authorized downloads and OPDS verify the selected library file before streaming it. Content and downloads support one byte range per request. An unsatisfiable range returns 416. If the file no longer matches the catalogue, access can return 409 before a scan and 404 while a replacement is under review.
+
 The browser reader uses these operations for a specific
 `book_id` and `file_id`:
 
@@ -183,6 +194,8 @@ The browser reader uses these operations for a specific
 - `GET /api/books/{book_id}/files/{file_id}/pages` returns the page count for a
   CBZ, and `GET /api/books/{book_id}/files/{file_id}/pages/{page}` serves one
   bounded image page. The same child shelf check applies to both operations.
+
+The position response includes `userId`. Browser clients can pass it back as `expectedUserId` on position, completion and direction writes. If another profile is now signed in, these writes return 403. A stale position revision still returns 409. Continue-reading entries include `resumeFileId` so clients can open the relevant file directly.
 
 Browser EPUB CFIs remain separate from KOReader XPointers. Percentage is for
 display only; it never substitutes for an exact locator during handoff.
@@ -368,6 +381,8 @@ The frontend download preference is account specific: `acquisitionMode: "automat
 ## Book download status and scheduled sends
 
 `GET /api/books/{book_id}/acquisitions` returns the book’s acquisitions visible to the signed-in adult: their own requests and joined work, or all work for administrators. Book access is required; child profiles receive 403. The list is independent of Activity pagination.
+
+`POST /api/deliveries/{id}/retry` rechecks the original recipient’s permission, including a child’s shelf assignment. Only a failed send of the same file bytes can be claimed. An already claimed or successful send and an accepted revision return 409. Check the returned record’s `status` to see the outcome of a send. A 202 response may contain a failed attempt.
 
 `AcquisitionView.requestedByMe` identifies participation by the viewing profile. `scheduledDeliveryAddress` is the viewing requester’s frozen address while a send is scheduled, or null. Delivery intent and address are profile scoped. Delivery status follows the existing Activity rules: a participant sees their own delivery; administrative oversight of unjoined work uses the original requester.
 

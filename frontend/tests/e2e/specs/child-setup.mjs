@@ -58,6 +58,12 @@ export default async function childSetup(page, { base }) {
     else if (path === '/api/books') {
       bookQueries.push(url.searchParams.toString())
       if (failBooks) { failBooks = false; status = 500; body = { message: 'Shelf is temporarily unavailable', code: 'internal_error' } }
+      else if (url.searchParams.has('q')) {
+        const query = url.searchParams.get('q')
+        if (query === 'delayed') await delayed
+        const items = query === 'delayed' ? [BOOKS[2]] : query === 'river' ? [BOOKS[1]] : []
+        body = { items, total: items.length, page: 1, pageSize: 24, letters: [] }
+      }
       else { const books = user.profileType === 'child' ? shelfBooks : householdBooks; body = { items: books, total: books.length, page: 1, pageSize: 24, letters: [] } }
     } else if (path === '/api/books/search') {
       const query = url.searchParams.get('q')

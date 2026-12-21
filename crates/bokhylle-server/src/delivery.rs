@@ -3,7 +3,10 @@ use lettre::message::{Attachment, Message, MultiPart, SinglePart};
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::{AsyncSmtpTransport, AsyncTransport, Tokio1Executor};
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use sqlx::{FromRow, SqlitePool};
+use std::io::Read;
+use std::path::Path;
 
 use crate::AppState;
 use crate::error::AppError;
@@ -368,8 +371,84 @@ pub async fn deliver(
         file_id,
         resolved_target_id,
         &address,
+        None,
     )
     .await
+}
+
+#[derive(FromRow)]
+struct DeliveryFile {
+    path: String,
+    format: String,
+    size: i64,
+    sha256: String,
+    title: String,
+    authors: String,
+}
+
+async fn delivery_file(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    user_id: i64,
+    book_id: i64,
+    file_id: i64,
+    max_mb: i64,
+) -> Result<DeliveryFile, AppError> {
+    let allowed = crate::services::sharing::reader_predicate("b.id", user_id);
+    let sql = format!(
+        "SELECT f.path, f.format, f.size, f.sha256, b.title, COALESCE((
+             SELECT group_concat(a.name, ', ')
+             FROM book_authors ba JOIN authors a ON a.id = ba.author_id
+             WHERE ba.book_id = b.id
+         ), '') AS authors
+         FROM available_book_files f
+         JOIN editions e ON e.id = f.edition_id
+         JOIN books b ON b.id = e.book_id
+         WHERE f.id = ? AND b.id = ? AND {allowed}"
+    );
+    let file = sqlx::query_as::<_, DeliveryFile>(sqlx::AssertSqlSafe(sql))
+        .bind(file_id)
+        .bind(book_id)
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or_else(|| AppError::NotFound("file not found".into()))?;
+    if max_mb > 0 && file.size > max_mb.saturating_mul(1024 * 1024) {
+        return Err(AppError::Unprocessable(format!(
+            "the file exceeds the {max_mb} MB delivery limit"
+        )));
+    }
+    Ok(file)
+}
+
+impl DeliveryFile {
+    async fn read(&self, state: &AppState) -> Result<Vec<u8>, AppError> {
+        let root = state.paths.library_root.clone();
+        let path = self.path.clone();
+        let digest = self.sha256.clone();
+        let size = self.size;
+        tokio::task::spawn_blocking(move || {
+            let changed = || {
+                AppError::Conflict(
+                    "The file has changed or is missing. Scan the library before sending it."
+                        .into(),
+                )
+            };
+            let path = crate::paths::existing_library_file(&root, Path::new(&path))?
+                .ok_or_else(changed)?;
+            let file = std::fs::File::open(path)?;
+            if size <= 0 || file.metadata()?.len() != size as u64 {
+                return Err(changed());
+            }
+            // Check the actual attachment, without reopening a verified path.
+            let mut bytes = Vec::new();
+            file.take(size as u64 + 1).read_to_end(&mut bytes)?;
+            if bytes.len() as u64 != size as u64 || hex::encode(Sha256::digest(&bytes)) != digest {
+                return Err(changed());
+            }
+            Ok(bytes)
+        })
+        .await
+        .map_err(|error| AppError::Unavailable(error.to_string()))?
+    }
 }
 
 /// Internal delivery of a previously validated, frozen destination. Scheduled
@@ -381,63 +460,57 @@ pub(crate) async fn deliver_to_resolved(
     file_id: i64,
     resolved_target_id: Option<i64>,
     address: &str,
+    acquisition_id: Option<&str>,
 ) -> Result<Delivery, AppError> {
     crate::services::sharing::require_access(&state.db, user_id, book_id).await?;
     let address = validate_address(address)?;
-
-    let file: Option<(String, String, i64, String, String)> = sqlx::query_as(
-        "SELECT f.path, f.format, f.size, b.title, COALESCE((
-             SELECT group_concat(a.name, ', ')
-             FROM book_authors ba JOIN authors a ON a.id = ba.author_id
-             WHERE ba.book_id = b.id
-         ), '')
-         FROM book_files f
-         JOIN editions e ON e.id = f.edition_id
-         JOIN books b ON b.id = e.book_id
-         WHERE f.id = ? AND b.id = ?",
-    )
-    .bind(file_id)
-    .bind(book_id)
-    .fetch_optional(&state.db)
-    .await?;
-
-    let Some((path, format, size, title, authors)) = file else {
-        return Err(AppError::NotFound("file not found".to_string()));
-    };
 
     let max_mb = state
         .settings
         .get_int(settings::MAX_ATTACHMENT_MB, DEFAULT_MAX_ATTACHMENT_MB)
         .await?;
-    if max_mb > 0 && size > max_mb * 1024 * 1024 {
-        return Err(AppError::Unprocessable(format!(
-            "the file exceeds the {max_mb} MB delivery limit"
-        )));
+    // Commit the scheduled intent and its delivery together. An interrupted
+    // PENDING send is handled by recover(), never sent again automatically.
+    let mut tx = state
+        .db
+        .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE".to_string()))
+        .await?;
+    let file = delivery_file(&mut tx, user_id, book_id, file_id, max_mb).await?;
+    if let Some(id) = acquisition_id {
+        let claimed = sqlx::query(
+            "UPDATE acquisition_requests SET deliver_on_ready = 0
+            WHERE acquisition_id = ? AND user_id = ? AND deliver_on_ready = 1
+            AND EXISTS (SELECT 1 FROM acquisitions a JOIN available_book_files f
+                ON f.id = a.ready_file_id AND f.sha256 = a.ready_sha256
+                WHERE a.id = ? AND a.status = 'READY' AND a.book_id = ? AND f.id = ?)",
+        )
+        .bind(id)
+        .bind(user_id)
+        .bind(id)
+        .bind(book_id)
+        .bind(file_id)
+        .execute(&mut *tx)
+        .await?;
+        if claimed.rows_affected() == 0 {
+            return Err(AppError::Conflict("The scheduled send has changed.".into()));
+        }
     }
-
     let delivery_id = sqlx::query(
-        "INSERT INTO deliveries (book_id, file_id, target_id, user_id, address, status)
-         VALUES (?, ?, ?, ?, ?, 'PENDING')",
+        "INSERT INTO deliveries (book_id, file_id, target_id, user_id, address, status, file_sha256)
+         VALUES (?, ?, ?, ?, ?, 'PENDING', ?)",
     )
     .bind(book_id)
     .bind(file_id)
     .bind(resolved_target_id)
     .bind(user_id)
     .bind(&address)
-    .execute(&state.db)
+    .bind(&file.sha256)
+    .execute(&mut *tx)
     .await?
     .last_insert_rowid();
+    tx.commit().await?;
 
-    send(
-        state,
-        delivery_id,
-        &path,
-        &format,
-        &title,
-        &authors,
-        &address,
-    )
-    .await?;
+    send(state, delivery_id, &file, &address).await?;
 
     get_delivery(&state.db, delivery_id)
         .await?
@@ -447,15 +520,12 @@ pub(crate) async fn deliver_to_resolved(
 async fn send(
     state: &AppState,
     delivery_id: i64,
-    path: &str,
-    format: &str,
-    title: &str,
-    authors: &str,
+    file: &DeliveryFile,
     address: &str,
 ) -> Result<(), AppError> {
-    tracing::info!(delivery_id, address, "delivery.started");
+    tracing::info!(delivery_id, "delivery.started");
 
-    match send_file(state, path, format, title, authors, address).await {
+    match send_file(state, file, address).await {
         Ok(()) => {
             sqlx::query(
                 "UPDATE deliveries SET status = 'SENT', error_message = NULL, updated_at = unixepoch()
@@ -506,14 +576,7 @@ async fn send(
     Ok(())
 }
 
-async fn send_file(
-    state: &AppState,
-    path: &str,
-    format: &str,
-    title: &str,
-    authors: &str,
-    address: &str,
-) -> Result<(), AppError> {
+async fn send_file(state: &AppState, file: &DeliveryFile, address: &str) -> Result<(), AppError> {
     let host = state.settings.get_string(settings::SMTP_HOST, "").await?;
     let host = host.trim().to_string();
     if host.is_empty() {
@@ -524,10 +587,9 @@ async fn send_file(
 
     let from = sender(&state.settings).await?;
 
-    let attachment_path = path.to_string();
-    let bytes = tokio::task::spawn_blocking(move || std::fs::read(&attachment_path))
-        .await
-        .map_err(|error| AppError::Unavailable(error.to_string()))??;
+    let bytes = file.read(state).await?;
+    let DeliveryFile { title, authors, .. } = file;
+    let format = file.format.as_str();
 
     let content_type = match format {
         "pdf" => ContentType::parse("application/pdf").expect("valid content type"),
@@ -749,40 +811,43 @@ pub async fn retry(
         return Err(AppError::Forbidden);
     }
 
-    let file: Option<(String, String, String, String)> = sqlx::query_as(
-        "SELECT f.path, f.format, b.title, COALESCE((
-             SELECT group_concat(a.name, ', ')
-             FROM book_authors ba JOIN authors a ON a.id = ba.author_id
-             WHERE ba.book_id = b.id
-         ), '')
-         FROM book_files f
-         JOIN editions e ON e.id = f.edition_id
-         JOIN books b ON b.id = e.book_id
-         WHERE f.id = ?",
-    )
-    .bind(delivery.file_id)
-    .fetch_optional(&state.db)
-    .await?;
-
-    let Some((path, format, title, authors)) = file else {
-        return Err(AppError::NotFound("file not found".to_string()));
-    };
-
-    sqlx::query("UPDATE deliveries SET status = 'PENDING', updated_at = unixepoch() WHERE id = ?")
-        .bind(delivery_id)
-        .execute(&state.db)
+    let recipient = delivery
+        .user_id
+        .ok_or_else(|| AppError::NotFound("reader not found".into()))?;
+    let max_mb = state
+        .settings
+        .get_int(settings::MAX_ATTACHMENT_MB, DEFAULT_MAX_ATTACHMENT_MB)
         .await?;
-
-    send(
-        state,
-        delivery_id,
-        &path,
-        &format,
-        &title,
-        &authors,
-        &delivery.address,
+    let mut tx = state
+        .db
+        .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE".to_string()))
+        .await?;
+    let file = delivery_file(
+        &mut tx,
+        recipient,
+        delivery.book_id,
+        delivery.file_id,
+        max_mb,
     )
     .await?;
+    let claimed = sqlx::query(
+        "UPDATE deliveries SET status = 'PENDING', updated_at = unixepoch()
+         WHERE id = ? AND user_id = ? AND file_id = ? AND status = 'FAILED' AND file_sha256 = ?",
+    )
+    .bind(delivery_id)
+    .bind(recipient)
+    .bind(delivery.file_id)
+    .bind(&file.sha256)
+    .execute(&mut *tx)
+    .await?;
+    if claimed.rows_affected() != 1 {
+        return Err(AppError::Conflict(
+            "Only failed sends of this exact file can be retried.".into(),
+        ));
+    }
+    tx.commit().await?;
+
+    send(state, delivery_id, &file, &delivery.address).await?;
 
     get_delivery(&state.db, delivery_id)
         .await?

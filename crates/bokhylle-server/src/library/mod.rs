@@ -3,7 +3,7 @@ use std::time::Instant;
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use sqlx::{Sqlite, SqlitePool, Transaction};
+use sqlx::{Sqlite, Transaction};
 
 use bokhylle_core::BookFormat;
 use bokhylle_core::identity::{isbn10_to_isbn13, normalize_text};
@@ -19,8 +19,10 @@ pub mod covers;
 pub mod import_metadata;
 pub mod metadata_fields;
 pub mod queries;
+pub mod reconcile;
 pub(crate) mod relevance;
 pub mod scan_state;
+pub mod series_repair;
 pub mod subjects;
 
 pub use scan_state::{ScanState, ScanStatus};
@@ -31,6 +33,8 @@ pub struct ScanSummary {
     pub files_found: usize,
     pub indexed: usize,
     pub updated: usize,
+    pub moved: usize,
+    pub needs_review: usize,
     pub skipped: usize,
     pub duplicates: usize,
     pub errors: usize,
@@ -59,6 +63,8 @@ impl ExtractedOrigin<'_> {
 enum Outcome {
     Indexed,
     Updated,
+    Move(reconcile::Move),
+    NeedsReview,
     Skipped,
     Duplicate,
 }
@@ -70,18 +76,28 @@ pub async fn index_library(state: &AppState) -> Result<ScanSummary, AppError> {
     // Walking and hashing a whole library is heavy synchronous work; keep it
     // off the async runtime.
     let root = state.paths.library_root.clone();
-    let files = tokio::task::spawn_blocking(move || bokhylle_library::scan(&root))
+    let (files, walk_errors) = tokio::task::spawn_blocking(move || bokhylle_library::scan::scan_with_errors(&root))
         .await
-        .map_err(|error| AppError::Unavailable(error.to_string()))??;
+        .map_err(|error| AppError::Unavailable(error.to_string()))?
+        .map_err(|error| {
+            tracing::warn!(%error, "library.scan.unavailable");
+            AppError::Unavailable("The library folder is unavailable. Check the mount and folder permissions, then scan again.".into())
+        })?;
     let mut summary = ScanSummary {
         files_found: files.len(),
+        errors: walk_errors,
         ..Default::default()
     };
 
+    // Wait until we've seen the whole walk before linking a missing file.
+    // Two new paths containing the same bytes are ambiguous.
+    let mut moves = std::collections::BTreeMap::<i64, Vec<reconcile::Move>>::new();
     for file in files {
         match index_file(state, &file, &file.path).await {
             Ok(Outcome::Indexed) => summary.indexed += 1,
             Ok(Outcome::Updated) => summary.updated += 1,
+            Ok(Outcome::NeedsReview) => summary.needs_review += 1,
+            Ok(Outcome::Move(candidate)) => moves.entry(candidate.id).or_default().push(candidate),
             Ok(Outcome::Skipped) => summary.skipped += 1,
             Ok(Outcome::Duplicate) => summary.duplicates += 1,
             Err(error) => {
@@ -91,6 +107,22 @@ pub async fn index_library(state: &AppState) -> Result<ScanSummary, AppError> {
                     error = %error,
                     "library.file.failed"
                 );
+            }
+        }
+    }
+
+    for candidates in moves.into_values() {
+        match candidates.as_slice() {
+            [candidate] if walk_errors == 0 => match candidate.apply(state).await {
+                Ok(()) => summary.moved += 1,
+                Err(error) => {
+                    tracing::warn!(%error, "library.move.failed");
+                    summary.errors += 1;
+                }
+            },
+            _ => {
+                tracing::warn!(count = candidates.len(), "library.move.ambiguous");
+                summary.duplicates += candidates.len();
             }
         }
     }
@@ -133,12 +165,12 @@ pub(crate) async fn index_placed_file_with_filename(
     path: &Path,
     filename: &Path,
 ) -> Result<(), AppError> {
-    let metadata = std::fs::metadata(path)?;
+    let metadata = tokio::fs::metadata(path).await?;
     let format = path
         .extension()
         .and_then(|extension| extension.to_str())
         .and_then(BookFormat::from_extension)
-        .unwrap_or(BookFormat::Epub);
+        .ok_or_else(|| AppError::Unprocessable("Unsupported book format".into()))?;
     let modified = metadata
         .modified()
         .ok()
@@ -150,8 +182,15 @@ pub(crate) async fn index_placed_file_with_filename(
         size: metadata.len(),
         modified,
     };
-    if let Outcome::Duplicate = index_file(state, &file, filename).await? {
-        tracing::warn!(path = %path.display(), "library.placed.duplicate");
+    match index_file(state, &file, filename).await? {
+        Outcome::Move(candidate) => candidate.apply(state).await?,
+        Outcome::Duplicate => tracing::warn!(path = %path.display(), "library.placed.duplicate"),
+        Outcome::NeedsReview => {
+            return Err(AppError::Conflict(
+                "File contents changed. Review the file in Library health.".into(),
+            ));
+        }
+        _ => {}
     }
     Ok(())
 }
@@ -163,48 +202,10 @@ async fn index_file(
 ) -> Result<Outcome, AppError> {
     let path = file.path.to_string_lossy().to_string();
 
-    let existing: Option<(String, i64, Option<i64>)> =
-        sqlx::query_as("SELECT sha256, size, mtime FROM book_files WHERE path = ?")
-            .bind(&path)
-            .fetch_optional(&state.db)
-            .await?;
-
-    if let Some((existing_hash, existing_size, existing_mtime)) = existing {
-        if existing_size == file.size as i64 && existing_mtime == file.modified {
-            return Ok(Outcome::Skipped);
-        }
-
-        let digest = hash_file_blocking(file.path.clone()).await?;
-        if digest == existing_hash {
-            sqlx::query("UPDATE book_files SET size = ?, mtime = ?, updated_at = unixepoch() WHERE path = ?")
-                .bind(file.size as i64)
-                .bind(file.modified)
-                .bind(&path)
-                .execute(&state.db)
-                .await?;
-        } else {
-            sqlx::query("UPDATE book_files SET size = ?, mtime = ?, sha256 = ?, updated_at = unixepoch() WHERE path = ?")
-                .bind(file.size as i64)
-                .bind(file.modified)
-                .bind(&digest)
-                .bind(&path)
-                .execute(&state.db)
-                .await?;
-            tracing::info!(path = %path, "library.file.changed");
-        }
-        return Ok(Outcome::Updated);
-    }
-
-    let digest = hash_file_blocking(file.path.clone()).await?;
-
-    let duplicate: Option<i64> = sqlx::query_scalar("SELECT id FROM book_files WHERE sha256 = ?")
-        .bind(&digest)
-        .fetch_optional(&state.db)
-        .await?;
-    if duplicate.is_some() {
-        tracing::info!(path = %path, "library.file.duplicate");
-        return Ok(Outcome::Duplicate);
-    }
+    let (digest, stamp) = match reconcile::classify(state, file).await? {
+        reconcile::Classification::Existing(outcome) => return Ok(outcome),
+        reconcile::Classification::New { digest, stamp } => (digest, stamp),
+    };
 
     let extracted =
         extract_blocking(file.path.clone(), file.format, filename.to_path_buf()).await?;
@@ -215,12 +216,21 @@ async fn index_file(
         filename_title: metadata.title_from_filename,
         filename_authors: metadata.authors_from_filename,
     };
-    let covers_dir = state.paths.config_dir.join("artwork").join("covers");
+    let cover_path = store_cover(state, extracted.cover).await?;
+    reconcile::confirm_unchanged(state, &file.path, stamp.clone(), &digest).await?;
 
-    let mut tx = state.db.begin().await?;
+    // The scan must never race recovery to claim an importer's journaled target.
+    let mut tx = state
+        .db
+        .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE".to_string()))
+        .await?;
+    if reconcile::reserved(&mut tx, &path).await? {
+        return Ok(Outcome::Skipped);
+    }
 
     let book_id = match identify_book(&mut tx, &metadata).await? {
         Some(book_id) => {
+            reconcile::ensure_not_deleting(&mut tx, book_id).await?;
             merge_book_metadata(&mut tx, book_id, &metadata, &origin).await?;
             book_id
         }
@@ -229,16 +239,9 @@ async fn index_file(
 
     let edition_id = identify_or_create_edition(&mut tx, book_id, &metadata, &origin).await?;
 
-    let cover_path = extracted
-        .cover
-        .as_ref()
-        .filter(|cover| bokhylle_library::covers::usable_cover(&cover.bytes))
-        .and_then(|cover| write_cover(&covers_dir, cover).ok())
-        .map(|path| path.to_string_lossy().into_owned());
-
     sqlx::query(
-        "INSERT INTO book_files (edition_id, path, format, size, sha256, mtime)
-         VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO book_files (edition_id, path, format, size, sha256, mtime, scan_stamp)
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(edition_id)
     .bind(&path)
@@ -246,6 +249,7 @@ async fn index_file(
     .bind(file.size as i64)
     .bind(&digest)
     .bind(file.modified)
+    .bind(stamp)
     .execute(&mut *tx)
     .await?;
 
@@ -616,10 +620,19 @@ fn isbn_forms(isbn: Option<&str>) -> (Option<String>, Option<String>) {
 
 /// Hashing and metadata extraction read whole files; run them on the
 /// blocking pool so request handling is never stalled by a scan.
-async fn hash_file_blocking(path: PathBuf) -> Result<String, AppError> {
-    tokio::task::spawn_blocking(move || hash_file(&path))
-        .await
-        .map_err(|error| AppError::Unavailable(error.to_string()))?
+async fn store_cover(state: &AppState, cover: Option<Cover>) -> Result<Option<String>, AppError> {
+    let Some(cover) = cover else { return Ok(None) };
+    let dir = state.paths.config_dir.join("artwork").join("covers");
+    tokio::task::spawn_blocking(move || {
+        if !bokhylle_library::covers::usable_cover(&cover.bytes) {
+            return None;
+        }
+        write_cover(&dir, &cover)
+            .ok()
+            .map(|p| p.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(|e| AppError::Unavailable(e.to_string()))
 }
 
 async fn extract_blocking(
@@ -634,7 +647,10 @@ async fn extract_blocking(
 }
 
 pub fn hash_file(path: &Path) -> Result<String, AppError> {
-    let mut file = std::fs::File::open(path)?;
+    hash_reader(std::fs::File::open(path)?)
+}
+
+fn hash_reader(mut file: impl std::io::Read) -> Result<String, AppError> {
     let mut hasher = Sha256::new();
     let mut buffer = vec![0u8; 64 * 1024];
 
@@ -670,8 +686,8 @@ fn write_cover(dir: &Path, cover: &Cover) -> std::io::Result<PathBuf> {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub async fn add_file_to_library(
-    pool: &SqlitePool,
+pub(crate) async fn add_file_tx(
+    tx: &mut Transaction<'_, Sqlite>,
     book_id: i64,
     canonical_path: &Path,
     format: bokhylle_core::BookFormat,
@@ -680,8 +696,7 @@ pub async fn add_file_to_library(
     mtime: Option<i64>,
     source_path: Option<&str>,
 ) -> Result<i64, AppError> {
-    let mut tx = pool.begin().await?;
-
+    reconcile::ensure_not_deleting(tx, book_id).await?;
     let edition_id: i64 = match sqlx::query_scalar(
         "SELECT e.id
          FROM editions e
@@ -691,20 +706,20 @@ pub async fn add_file_to_library(
          LIMIT 1",
     )
     .bind(book_id)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await?
     {
         Some(edition_id) => edition_id,
         None => {
             let title: String = sqlx::query_scalar("SELECT title FROM books WHERE id = ?")
                 .bind(book_id)
-                .fetch_one(&mut *tx)
+                .fetch_one(&mut **tx)
                 .await?;
 
             sqlx::query("INSERT INTO editions (book_id, title, is_unknown) VALUES (?, ?, 1)")
                 .bind(book_id)
                 .bind(&title)
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await?
                 .last_insert_rowid()
         }
@@ -722,15 +737,14 @@ pub async fn add_file_to_library(
     .bind(sha256)
     .bind(mtime)
     .bind(source_path)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?
     .last_insert_rowid();
 
     sqlx::query("UPDATE books SET updated_at = unixepoch() WHERE id = ?")
         .bind(book_id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
 
-    tx.commit().await?;
     Ok(file_id)
 }

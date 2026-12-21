@@ -1,5 +1,10 @@
 export async function login(page, base, username, password) {
   await page.goto(`${base}/login`, { waitUntil: 'networkidle' })
+  await submitLogin(page, username, password)
+  await page.waitForURL(`${base}/`)
+}
+
+export async function submitLogin(page, username, password) {
   const picker = page.locator(`button[data-profile-username=${JSON.stringify(username)}]`)
   if (await picker.isVisible().catch(() => false)) {
     await picker.click()
@@ -10,7 +15,6 @@ export async function login(page, base, username, password) {
   }
   await page.fill('input[autocomplete="current-password"]', password)
   await page.click('button[type="submit"]')
-  await page.waitForURL(`${base}/`)
 }
 
 export function expect(condition, message) {

@@ -187,6 +187,21 @@ pub async fn status(State(state): State<AppState>) -> Json<DemoStatus> {
     })
 }
 
+/// Deliberate sample identities, also applied to older disposable visitors.
+pub async fn seed_profile_marks(pool: &SqlitePool) -> Result<(), AppError> {
+    for (pattern, mark) in [("demo_adult_*", "owl"), ("demo_child_*", "fox")] {
+        sqlx::query(
+            "UPDATE users SET avatar_preset = ?
+             WHERE username GLOB ? AND avatar_preset IS NULL AND avatar_version = 0",
+        )
+        .bind(mark)
+        .bind(pattern)
+        .execute(pool)
+        .await?;
+    }
+    Ok(())
+}
+
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum DemoProfile {
@@ -264,9 +279,13 @@ pub async fn enter(
             return Err(error);
         }
     };
-    for (user, display_name) in [(&adult, "Adult reader"), (&child, "Child reader")] {
-        sqlx::query("UPDATE users SET display_name = ?, onboarded_at = unixepoch() WHERE id = ?")
+    for (user, display_name, mark) in [
+        (&adult, "Adult reader", "owl"),
+        (&child, "Child reader", "fox"),
+    ] {
+        sqlx::query("UPDATE users SET display_name = ?, avatar_preset = ?, onboarded_at = unixepoch() WHERE id = ?")
             .bind(display_name)
+            .bind(mark)
             .bind(user.id)
             .execute(&state.db)
             .await?;
@@ -274,7 +293,7 @@ pub async fn enter(
     sqlx::query(
         "INSERT OR IGNORE INTO user_books (user_id, book_id, source, on_shelf)
          SELECT ?, b.id, 'demo', 1 FROM books b
-         WHERE EXISTS (SELECT 1 FROM editions e JOIN book_files f ON f.edition_id = e.id
+         WHERE EXISTS (SELECT 1 FROM editions e JOIN available_book_files f ON f.edition_id = e.id
                        WHERE e.book_id = b.id)
          AND b.title IN ('A Christmas Carol', 'Dracula', 'Jane Eyre',
                          'The Picture of Dorian Gray', 'Wuthering Heights')",
@@ -288,7 +307,7 @@ pub async fn enter(
          WHERE b.title IN ('A Christmas Carol', 'Treasure Island', 'The Wonderful Wizard of Oz',
                            'Alice’s Adventures in Wonderland', 'The Secret Garden',
                            'Five Children and It')
-           AND EXISTS (SELECT 1 FROM editions e JOIN book_files f ON f.edition_id = e.id
+           AND EXISTS (SELECT 1 FROM editions e JOIN available_book_files f ON f.edition_id = e.id
                        WHERE e.book_id = b.id)",
     )
     .bind(child.id)
@@ -302,24 +321,15 @@ pub async fn enter(
     let sample_book: Option<i64> = sqlx::query_scalar(
         "SELECT b.id FROM books b
          WHERE b.title = 'Black Beauty'
-           AND EXISTS (SELECT 1 FROM editions e JOIN book_files f ON f.edition_id = e.id
+           AND EXISTS (SELECT 1 FROM editions e JOIN available_book_files f ON f.edition_id = e.id
                        WHERE e.book_id = b.id AND f.format = 'epub')
          LIMIT 1",
     )
     .fetch_optional(&state.db)
     .await?;
     if let Some(book_id) = sample_book {
-        book_requests::create(&state.db, book_id, child.id).await?;
-        notifications::create_for_book(
-            &state.db,
-            adult.id,
-            Some(book_id),
-            "request",
-            "Child reader requested a book",
-            Some("Open notifications to approve or decline the sample request."),
-            None,
-        )
-        .await?;
+        let (id, _) = book_requests::create(&state.db, book_id, child.id).await?;
+        notifications::pending_request(&state.db, id, Some(adult.id)).await?;
     }
 
     let user = match body.profile {
@@ -377,7 +387,7 @@ pub async fn start_get(
         ));
     }
     let has_file: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM book_files f JOIN editions e ON e.id = f.edition_id
+        "SELECT count(*) FROM available_book_files f JOIN editions e ON e.id = f.edition_id
          WHERE e.book_id = ? AND f.format = 'epub'",
     )
     .bind(body.book_id)
@@ -433,7 +443,7 @@ pub async fn send(
         return Err(AppError::Forbidden);
     }
     let file_id: i64 = sqlx::query_scalar(
-        "SELECT f.id FROM book_files f JOIN editions e ON e.id = f.edition_id
+        "SELECT f.id FROM available_book_files f JOIN editions e ON e.id = f.edition_id
          WHERE e.book_id = ? AND f.format = 'epub' ORDER BY f.id LIMIT 1",
     )
     .bind(body.book_id)
@@ -579,7 +589,7 @@ async fn paired_child_request(
         return Err(AppError::Forbidden);
     }
     let sample_file: Option<i64> = sqlx::query_scalar(
-        "SELECT f.id FROM book_files f JOIN editions e ON e.id = f.edition_id
+        "SELECT f.id FROM available_book_files f JOIN editions e ON e.id = f.edition_id
          WHERE e.book_id = ? AND f.format = 'epub' LIMIT 1",
     )
     .bind(request.book_id)
@@ -604,6 +614,7 @@ pub async fn approve_request(
         ));
     }
     user_books::add_tx(&mut tx, request.user_id, request.book_id, "demo_request").await?;
+    notifications::resolve_request(&mut tx, id, notifications::Decision::OnShelf).await?;
     tx.commit().await?;
     notifications::create_for_book(
         &state.db,
@@ -674,7 +685,7 @@ pub async fn tick(state: &AppState) -> Result<(), AppError> {
         user_books::add_tx(&mut tx, user_id, book_id, "demo_get").await?;
         if send_when_ready != 0 {
             let file_id: Option<i64> = sqlx::query_scalar(
-                "SELECT f.id FROM book_files f JOIN editions e ON e.id = f.edition_id
+                "SELECT f.id FROM available_book_files f JOIN editions e ON e.id = f.edition_id
                  WHERE e.book_id = ? AND f.format = 'epub' ORDER BY f.id LIMIT 1",
             )
             .bind(book_id)

@@ -280,7 +280,9 @@ pub async fn create_with_languages(
     }
 
     let id = Uuid::now_v7().to_string();
-    let mut tx = pool.begin().await?;
+    let mut tx = pool
+        .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE".to_string()))
+        .await?;
     let result = insert_acquisition_tx(
         &mut tx,
         &id,
@@ -474,6 +476,7 @@ async fn insert_acquisition_tx(
     deliver_on_ready: bool,
     ask_before_download: bool,
 ) -> Result<(), AppError> {
+    crate::library::reconcile::ensure_not_deleting(tx, book_id).await?;
     let languages = normalize_languages(languages);
     let preferred_language = languages.first();
     let serialized = serde_json::to_string(&languages)
@@ -738,6 +741,14 @@ pub(crate) async fn transition_tx(
         ));
     }
 
+    if next == AcquisitionStatus::Cancelled {
+        // A discarded review must no longer reserve its target or block
+        // library maintenance. Ignore only releases the journal, never files.
+        sqlx::query("DELETE FROM pending_imports WHERE acquisition_id = ?")
+            .bind(id)
+            .execute(&mut **tx)
+            .await?;
+    }
     insert_event_tx(tx, id, "acquisition.status.changed", detail).await
 }
 
@@ -904,6 +915,35 @@ const BLOCKABLE_IMPORT_ERRORS: &[&str] = &[
     "digest_mismatch",
 ];
 
+/// Older servers could fail an import for a missing source even when its
+/// library copy was already in place. Never discard that evidence on retry.
+/// The import worker still has to verify the exact file before marking Ready.
+async fn resume_placement_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    id: &str,
+) -> Result<bool, AppError> {
+    let recorded: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pending_imports WHERE acquisition_id = ?)
+             OR EXISTS(SELECT 1 FROM acquisition_events event
+                JOIN acquisitions a ON event.acquisition_id = a.id
+                WHERE a.id = ? AND a.error_code = 'content_missing' AND event.event = 'import.completed')",
+    ).bind(id).bind(id).fetch_one(&mut **tx).await?;
+    if !recorded {
+        return Ok(false);
+    }
+    transition_tx(
+        tx,
+        id,
+        AcquisitionStatus::ImportFailed,
+        AcquisitionStatus::Importing,
+        Some(serde_json::json!({"resumePlacement": true})),
+    )
+    .await?;
+    sqlx::query("UPDATE acquisitions SET error_code = NULL, error_message = NULL, next_retry_at = NULL WHERE id = ?")
+        .bind(id).execute(&mut **tx).await?;
+    Ok(true)
+}
+
 /// Re-opens a failed import for inspection so a person can choose a file
 /// from the download (transitions to Downloaded, where the import pipeline
 /// re-inspects and falls into review when the pick is ambiguous).
@@ -916,17 +956,25 @@ pub async fn inspect_files(pool: &SqlitePool, id: &str) -> Result<Acquisition, A
             "only failed imports can be inspected".to_string(),
         ));
     }
-    sqlx::query("UPDATE acquisitions SET error_code = NULL, error_message = NULL, updated_at = unixepoch() WHERE id = ?")
-        .bind(id)
-        .execute(pool)
+    let mut tx = pool
+        .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE".to_string()))
         .await?;
-    transition(
-        pool,
-        id,
-        AcquisitionStatus::Downloaded,
-        Some(serde_json::json!({ "manualInspection": true })),
-    )
-    .await
+    if !resume_placement_tx(&mut tx, id).await? {
+        transition_tx(
+            &mut tx,
+            id,
+            AcquisitionStatus::ImportFailed,
+            AcquisitionStatus::Downloaded,
+            Some(serde_json::json!({ "manualInspection": true })),
+        )
+        .await?;
+        sqlx::query("UPDATE acquisitions SET error_code = NULL, error_message = NULL, next_retry_at = NULL WHERE id = ?")
+            .bind(id).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    get(pool, id)
+        .await?
+        .ok_or_else(|| AppError::NotFound("acquisition not found".into()))
 }
 
 fn is_failed(status: AcquisitionStatus) -> bool {
@@ -938,19 +986,16 @@ fn is_failed(status: AcquisitionStatus) -> bool {
     )
 }
 
-/// Re-opens a failed acquisition so the pipeline can search again, inside the
-/// caller's transaction. The selected release is cleared (its fingerprint is
-/// already blocklisted on import failure) and any stale pending placement is
-/// dropped, so a failure cannot leave a half-reopened acquisition behind.
+/// Resume a recorded placement or clear the old selection to search again,
+/// in the same transaction as the retry claim.
 async fn reopen_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     id: &str,
     from: AcquisitionStatus,
 ) -> Result<(), AppError> {
-    sqlx::query("DELETE FROM pending_imports WHERE acquisition_id = ?")
-        .bind(id)
-        .execute(&mut **tx)
-        .await?;
+    if from == AcquisitionStatus::ImportFailed && resume_placement_tx(tx, id).await? {
+        return Ok(());
+    }
 
     sqlx::query(
         "UPDATE acquisitions SET

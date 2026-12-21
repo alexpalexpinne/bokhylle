@@ -39,14 +39,15 @@ make check
 cargo deny --locked check advisories licenses
 pnpm -C frontend audit --audit-level high
 pnpm -C frontend licenses:check
-python3 demo/prepare.py --verify
+python3 demo/prepare.py --verify --current
 docker compose -f demo/compose.yaml config -q
 docker build -f docker/Dockerfile -t bokhylle:release-check .
 python3 scripts/check_image.py bokhylle:release-check
 ```
 
 If the demo samples are not downloaded yet, run `python3 demo/prepare.py`
-first. The EPUBs remain local and are not part of the source repository.
+first. The [sample cache](../demo/README.md#verified-sample-cache) can restore
+the exact editions offline. Keep EPUBs and visitor data out of the repository.
 
 Require green CI on the exact commit to be released. CI verifies fresh
 installation, import, restart, and database/library restore in the

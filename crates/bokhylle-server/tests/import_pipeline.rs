@@ -1064,6 +1064,18 @@ async fn missing_content_fails_the_import_clearly() {
     assert_eq!(view["errorCode"], "content_missing");
 }
 
+async fn wait_for_import_idle(test_app: &common::TestApp, id: &str) {
+    let key = format!("import-{id}");
+    for _ in 0..400 {
+        if test_app.state.imports.try_acquire(&key) {
+            test_app.state.imports.release(&key);
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("import worker for {id} did not finish");
+}
+
 async fn import_once(test_app: &common::TestApp) -> (String, String, i64) {
     let cookie = common::login(test_app, "reader", "password123").await;
     let acquisition_id = start_acquisition(test_app, &cookie).await;
@@ -1074,6 +1086,7 @@ async fn import_once(test_app: &common::TestApp) -> (String, String, i64) {
         .unwrap();
     wait_for_status(test_app, &cookie, &acquisition_id, &["READY"]).await;
 
+    wait_for_import_idle(test_app, &acquisition_id).await;
     let (path, size): (String, i64) = sqlx::query_as("SELECT path, size FROM book_files")
         .fetch_one(&test_app.state.db)
         .await
@@ -1089,14 +1102,7 @@ async fn simulate_crash_after_placement(
     size: i64,
     source_path: &str,
 ) {
-    let digest = {
-        let mut file = std::fs::File::open(path).unwrap();
-        use std::io::Read;
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes).unwrap();
-        // reuse the server's hashing by shelling through the library helper
-        bokhylle_server::library::hash_file(std::path::Path::new(path)).unwrap()
-    };
+    let digest = bokhylle_server::library::hash_file(std::path::Path::new(path)).unwrap();
 
     sqlx::query("DELETE FROM book_files")
         .execute(&test_app.state.db)
@@ -1165,6 +1171,45 @@ async fn crash_between_placement_and_db_is_finalized_on_resume() {
         .await
         .unwrap();
     assert_eq!(pending, 0, "the journal entry must be cleared");
+}
+
+#[tokio::test]
+async fn storage_regression_resume_verified_placement_after_source_move() {
+    let (_fixture_dir, fixtures) = fixture_books();
+    let content_dir = tempfile::tempdir().unwrap();
+    let source = content_dir.path().join("content.epub");
+    std::fs::copy(&fixtures.hail_mary, &source).unwrap();
+
+    let (app, _library, _keep, _cookie, downloader) = import_app(content_dir.path()).await;
+    // A single-file download loses the actual content path after a move.
+    downloader.set_content_path(&source);
+    let (id, path, size) = import_once(&app).await;
+    simulate_crash_after_placement(&app, &id, &path, size, &source.to_string_lossy()).await;
+    std::fs::remove_file(&source).unwrap();
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        std::fs::read(&fixtures.hail_mary).unwrap()
+    );
+
+    for _ in 0..2 {
+        bokhylle_server::import_pipeline::run(&app.state, &id)
+            .await
+            .unwrap();
+        let (status, error, pending, files): (String, Option<String>, i64, i64) = sqlx::query_as(
+            "SELECT a.status, a.error_code,
+                (SELECT count(*) FROM pending_imports p WHERE p.acquisition_id=a.id),
+                (SELECT count(*) FROM book_files f JOIN editions e ON e.id=f.edition_id
+                    WHERE e.book_id=a.book_id AND f.path=?)
+             FROM acquisitions a WHERE a.id=?",
+        )
+        .bind(&path)
+        .bind(&id)
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+        assert_eq!(status, "READY", "verified placement failed with {error:?}");
+        assert_eq!((pending, files), (0, 1));
+    }
 }
 
 #[tokio::test]
@@ -1314,4 +1359,321 @@ async fn recovery_rejects_a_journal_target_outside_the_library() {
         0
     );
     assert!(target.exists());
+}
+
+#[tokio::test]
+async fn journal_owns_the_target_during_scan_and_completion_rolls_back_as_one_unit() {
+    let (_fixtures, books) = fixture_books();
+    let content = tempfile::tempdir().unwrap();
+    let source = content.path().join("content.epub");
+    std::fs::copy(&books.hail_mary, &source).unwrap();
+    let (app, _library, _keep, _cookie, downloader) = import_app(content.path()).await;
+    downloader.set_content_path(&source);
+    let (id, path, size) = import_once(&app).await;
+    simulate_crash_after_placement(&app, &id, &path, size, &source.to_string_lossy()).await;
+    std::fs::remove_file(&source).unwrap();
+    let summary = bokhylle_server::library::index_library(&app.state)
+        .await
+        .unwrap();
+    assert_eq!((summary.indexed, summary.skipped), (0, 1));
+    // Simulate an interruption at the last journal write. Neither the file nor
+    // the Ready event may escape the transaction.
+    sqlx::raw_sql(
+        "DELETE FROM notifications;
+        DELETE FROM acquisition_events;
+        CREATE TRIGGER interrupt_completion BEFORE DELETE ON pending_imports
+        BEGIN SELECT RAISE(ABORT, 'simulate interruption'); END;",
+    )
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+    assert!(
+        bokhylle_server::import_pipeline::run(&app.state, &id)
+            .await
+            .is_err()
+    );
+    let counts = || {
+        sqlx::query_as::<_, (String,i64,i64,i64,i64)>(
+        "SELECT status,(SELECT count(*) FROM book_files),
+         (SELECT count(*) FROM pending_imports),(SELECT count(*) FROM notifications WHERE kind='ready'),
+         (SELECT count(*) FROM acquisition_events WHERE event='acquisition.status.changed')
+         FROM acquisitions").fetch_one(&app.state.db)
+    };
+    assert_eq!(counts().await.unwrap(), ("IMPORTING".into(), 0, 1, 0, 0));
+    // Keep the interruption active through at least one worker attempt.
+    // The job must stay resumable instead of becoming a failed release.
+    bokhylle_server::import_pipeline::spawn(&app.state, id.clone());
+    wait_for_import_idle(&app, &id).await;
+    assert_eq!(counts().await.unwrap(), ("IMPORTING".into(), 0, 1, 0, 0));
+    sqlx::query("DROP TRIGGER interrupt_completion")
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        bokhylle_server::import_pipeline::run(&app.state, &id)
+            .await
+            .unwrap();
+        assert_eq!(counts().await.unwrap(), ("READY".into(), 1, 0, 1, 1));
+    }
+}
+
+#[tokio::test]
+async fn recovery_uses_the_verified_file_for_every_send_even_with_a_newer_edition() {
+    let (_fixtures, books) = fixture_books();
+    let content = tempfile::tempdir().unwrap();
+    let source = content.path().join("content.epub");
+    std::fs::copy(&books.hail_mary, &source).unwrap();
+    let (app, _library, _keep, _cookie, downloader) = import_app(content.path()).await;
+    downloader.set_content_path(&source);
+    let (id, path, _size) = import_once(&app).await;
+    std::fs::remove_file(&source).unwrap();
+    app.state
+        .auth
+        .create_user("guest", "password123", Role::User)
+        .await
+        .unwrap();
+    let other: i64 = sqlx::query_scalar("SELECT id FROM users WHERE username='guest'")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    bokhylle_server::acquisition_requests::register(&app.state.db, &id, other, true)
+        .await
+        .unwrap();
+    sqlx::raw_sql("UPDATE acquisitions SET status='IMPORTING', ready_file_id=NULL;
+        DELETE FROM notifications;
+        UPDATE acquisition_requests SET deliver_on_ready=1, delivery_address='fictional@example.test';
+        INSERT INTO pending_imports(acquisition_id,book_id,target_path,sha256,size,format,source_path)
+        SELECT a.id,a.book_id,f.path,f.sha256,f.size,f.format,f.source_path FROM acquisitions a,book_files f;
+        INSERT INTO book_files(edition_id, path, format, size, sha256)
+        SELECT edition_id, path || '.other.epub','epub',size,'different' FROM book_files;")
+        .execute(&app.state.db).await.unwrap();
+    // No SMTP in this installation. A failed send still has a durable delivery.
+    bokhylle_server::import_pipeline::run(&app.state, &id)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE acquisitions SET completion_pending=1")
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    bokhylle_server::import_pipeline::run(&app.state, &id)
+        .await
+        .unwrap();
+    let counts: (i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT count(*),count(DISTINCT user_id),
+        (SELECT count(*) FROM acquisition_requests WHERE deliver_on_ready),
+        (SELECT count(*) FROM notifications WHERE kind='ready')
+        FROM deliveries WHERE file_id = (SELECT id FROM book_files WHERE path=?)",
+    )
+    .bind(&path)
+    .fetch_one(&app.state.db)
+    .await
+    .unwrap();
+    assert_eq!(counts, (2, 2, 0, 2));
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM deliveries")
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn missing_source_with_invalid_journal_never_uses_a_guess() {
+    let (_fixtures, books) = fixture_books();
+    let content = tempfile::tempdir().unwrap();
+    let source = content.path().join("content.epub");
+    std::fs::copy(&books.hail_mary, &source).unwrap();
+    let (app, _library, _keep, _cookie, downloader) = import_app(content.path()).await;
+    downloader.set_content_path(&source);
+    let (id, path, size) = import_once(&app).await;
+    simulate_crash_after_placement(&app, &id, &path, size, &source.to_string_lossy()).await;
+    std::fs::remove_file(&source).unwrap();
+    sqlx::query("UPDATE pending_imports SET sha256 = 'mismatch'")
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    bokhylle_server::import_pipeline::run(&app.state, &id)
+        .await
+        .unwrap();
+    let row: (String, i64, i64) = sqlx::query_as(
+        "SELECT status,(SELECT count(*) FROM book_files),
+        (SELECT count(*) FROM pending_imports) FROM acquisitions",
+    )
+    .fetch_one(&app.state.db)
+    .await
+    .unwrap();
+    assert_eq!(row, ("NEEDS_REVIEW".into(), 0, 1));
+    bokhylle_server::import_pipeline::resolve_review(
+        &app.state,
+        &id,
+        bokhylle_server::import_pipeline::ReviewAction::Ignore,
+    )
+    .await
+    .unwrap();
+    let row: (String, i64) =
+        sqlx::query_as("SELECT status,(SELECT count(*) FROM pending_imports) FROM acquisitions")
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+    assert_eq!(row, ("CANCELLED".into(), 0));
+    assert!(std::path::Path::new(&path).is_file());
+}
+
+#[tokio::test]
+async fn restart_verifies_the_ready_copy_before_delivery_and_before_source_cleanup() {
+    let (_fixtures, books) = fixture_books();
+    let content = tempfile::tempdir().unwrap();
+    let source = content.path().join("content.epub");
+    std::fs::copy(&books.hail_mary, &source).unwrap();
+    let (app, _library, _keep, _cookie, downloader) = import_app(content.path()).await;
+    downloader.set_content_path(&source);
+    app.state
+        .settings
+        .set("imports.strategy", &json!("copy"))
+        .await
+        .unwrap();
+    let (id, path, size) = import_once(&app).await;
+    app.state
+        .settings
+        .set("imports.cleanup_downloads", &json!(true))
+        .await
+        .unwrap();
+    sqlx::raw_sql("UPDATE acquisitions SET completion_pending=1, provider_download_id='fixture';
+        UPDATE acquisition_requests SET deliver_on_ready=1, delivery_address='reader@example.test';")
+        .execute(&app.state.db).await.unwrap();
+
+    let counts = || {
+        sqlx::query_as::<_,(i64,i64,i64)>(
+        "SELECT completion_pending,
+         (SELECT count(*) FROM acquisition_requests WHERE deliver_on_ready = 1),
+         (SELECT count(*) FROM deliveries WHERE file_id = ready_file_id AND file_sha256 = ready_sha256)
+         FROM acquisitions").fetch_one(&app.state.db)
+    };
+    std::fs::write(&path, vec![b'x'; size as usize]).unwrap();
+    assert!(
+        bokhylle_server::import_pipeline::run(&app.state, &id)
+            .await
+            .is_err()
+    );
+    assert_eq!(counts().await.unwrap(), (1, 1, 0));
+    assert!(downloader.canceled().is_empty());
+
+    std::fs::copy(&source, &path).unwrap();
+    downloader.set_failing(true);
+    assert!(
+        bokhylle_server::import_pipeline::run(&app.state, &id)
+            .await
+            .is_err()
+    );
+    assert_eq!(counts().await.unwrap(), (1, 0, 1));
+    assert!(downloader.canceled().is_empty());
+
+    downloader.set_failing(false);
+    for _ in 0..2 {
+        bokhylle_server::import_pipeline::run(&app.state, &id)
+            .await
+            .unwrap();
+        assert_eq!(counts().await.unwrap(), (0, 0, 1));
+        assert_eq!(downloader.canceled(), ["fixture"]);
+    }
+}
+
+#[tokio::test]
+async fn legacy_import_requires_one_exact_completion_event_when_source_and_journal_are_gone() {
+    let (_fixtures, books) = fixture_books();
+    let content = tempfile::tempdir().unwrap();
+    let source = content.path().join("content.epub");
+    std::fs::copy(&books.hail_mary, &source).unwrap();
+    let (app, _library, _keep, _cookie, downloader) = import_app(content.path()).await;
+    downloader.set_content_path(&source);
+    let (id, path, _) = import_once(&app).await;
+    std::fs::remove_file(&source).unwrap();
+    let second = std::path::Path::new(&path).with_file_name("other.epub");
+    std::fs::copy(&books.other, &second).unwrap();
+    sqlx::query(
+        "INSERT INTO book_files(edition_id,path,format,size,sha256,source_path,imported_at)
+         SELECT edition_id,?,'epub',?,?,source_path,imported_at FROM book_files",
+    )
+    .bind(second.to_str().unwrap())
+    .bind(second.metadata().unwrap().len() as i64)
+    .bind(bokhylle_server::library::hash_file(&second).unwrap())
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+    sqlx::raw_sql(
+        "UPDATE acquisitions SET status='IMPORTING', ready_file_id=NULL, ready_sha256=NULL;
+        DELETE FROM notifications;
+        INSERT INTO acquisition_events(acquisition_id, event, detail)
+        SELECT a.id,'import.completed',json_object('fileId',f.id,'path',f.path)
+        FROM acquisitions a,book_files f WHERE f.path LIKE '%other.epub';",
+    )
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+    bokhylle_server::import_pipeline::run(&app.state, &id)
+        .await
+        .unwrap();
+    let result = || {
+        sqlx::query_as::<_, (String, Option<String>)>(
+        "SELECT a.status,f.path FROM acquisitions a LEFT JOIN book_files f ON f.id=a.ready_file_id")
+        .fetch_one(&app.state.db)
+    };
+    assert_eq!(result().await.unwrap(), ("NEEDS_REVIEW".into(), None));
+
+    sqlx::raw_sql(
+        "UPDATE acquisitions SET status='IMPORTING';
+        DELETE FROM acquisition_events WHERE event='import.completed'
+        AND json_extract(detail,'$.path') LIKE '%other.epub';",
+    )
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+    bokhylle_server::import_pipeline::run(&app.state, &id)
+        .await
+        .unwrap();
+    assert_eq!(result().await.unwrap(), ("READY".into(), Some(path)));
+}
+
+#[tokio::test]
+async fn retry_and_inspect_preserve_a_placement_failed_by_an_older_server() {
+    for operation in ["retry", "inspect"] {
+        let (_fixtures, books) = fixture_books();
+        let content = tempfile::tempdir().unwrap();
+        let source = content.path().join("content.epub");
+        std::fs::copy(&books.hail_mary, &source).unwrap();
+        let (app, _library, _keep, cookie, downloader) = import_app(content.path()).await;
+        downloader.set_content_path(&source);
+        let (id, path, size) = import_once(&app).await;
+        simulate_crash_after_placement(&app, &id, &path, size, &source.to_string_lossy()).await;
+        std::fs::remove_file(&source).unwrap();
+        sqlx::raw_sql(
+            "UPDATE acquisitions SET status='IMPORT_FAILED',error_code='content_missing';
+                       DELETE FROM acquisition_events; DELETE FROM notifications;",
+        )
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+        let (status, response) = post_json(
+            &app,
+            &format!("/api/acquisitions/{id}/{operation}"),
+            &cookie,
+            json!({}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{operation}: {response}");
+        wait_for_status(&app, &cookie, &id, &["READY"]).await;
+        wait_for_import_idle(&app, &id).await;
+        let after: (String, Option<String>, i64, i64, i64) = sqlx::query_as(
+            "SELECT f.path, a.error_code,
+              (SELECT count(*) FROM pending_imports),
+              (SELECT count(*) FROM acquisition_events WHERE event='import.resumed'),
+              (SELECT count(*) FROM notifications WHERE kind='ready')
+             FROM acquisitions a JOIN book_files f ON f.id=a.ready_file_id",
+        )
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+        assert_eq!(after, (path, None, 0, 1, 1));
+    }
 }

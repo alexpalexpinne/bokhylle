@@ -3,10 +3,7 @@
 The hosted website is [bokhylle.com](https://bokhylle.com), with the isolated
 demo at [demo.bokhylle.com](https://demo.bokhylle.com).
 
-This directory is Bokhylle's one-page introduction. It explains the product,
-shows the current app, and links to the source and a separate [sample demo](../demo/README.md).
-The site is plain HTML, CSS, and JavaScript with locally hosted fonts. It does
-not need Node.js or the Bokhylle server to run.
+This page shows a shelf of real sample covers, lets visitors compare a fictional household’s shelves, and offers Library, Home and Reader previews. The three previews remain readable without JavaScript. With JavaScript, the tabs support the arrow keys, Home and End. The closing example follows an approval from the adult profile to the child’s shelf. The site uses plain HTML, CSS, JavaScript and local fonts.
 
 ## Preview locally
 
@@ -23,13 +20,28 @@ served from a public domain.
 
 ## Refresh the previews
 
+The household-sharing explainer uses a fictional five-book household. It shows
+available books separately from the selected reader's private personal shelf,
+drawn as a card drawer whose cards point to books rather than copies. Shelf signs
+use the app's shared and private glyphs; the child Library view contains only
+assigned books. Its controls and lists are shared with the optional guide in
+the app's Help page. The website sets `data-drawing="false"`, so only Help and
+the README preview show the drawing. JavaScript enhances ordinary explanatory
+text, and motion occurs only after reader selection.
+
+Regenerate it with `node scripts/illustrations/build-household-bookcase.mjs`.
+With the local website on port 8082, run
+`node frontend/scripts/capture-bookcase.mjs` to refresh its desktop and phone
+previews in `docs/media/`. The capture restores the drawing that the website
+hides. See the [drawing notes](../scripts/illustrations/README.md)
+for sources and licensing.
+
 Home, household library, and EPUB reader previews use the isolated demo's
 selected Standard Ebooks editions and their actual covers. The reader opens
 *Dracula* in **Paper**, matching the other public screenshots. Keep the
 [edition and artwork rights review](../demo/RIGHTS.md) with these assets.
 
-Build the frontend and start the [local demo](../demo/README.md#local-preview),
-then run from the repository root:
+Build the frontend and start the [local demo](../demo/README.md#local-preview). Check the exact catalogue with `python3 demo/prepare.py --verify --current`. After the scan has indexed all 26 books, run the capture from the repository root.
 
 ```sh
 pnpm -C frontend install --frozen-lockfile
@@ -40,7 +52,7 @@ node frontend/scripts/capture-website.mjs
 The script requires Chrome and the frontend's installed dependencies. Set
 `BOKHYLLE_DEMO_BASE` if the local demo is not at `http://127.0.0.1:8081`.
 It checks that demo mode is enabled before entering as an adult, waits for
-fonts and covers, and captures desktop and phone views. It updates both
+fonts and covers, and captures desktop and phone views. It saves the three 320 px cover JPEGs for the opening shelf directly from the sample catalogue. It updates both
 `assets/demo-{home,library,reader}*.png` and the matching files in
 `../docs/media/`, so the website and README show the same app and books.
 To refresh just the readers, run `node frontend/scripts/capture-reader.mjs`
@@ -50,19 +62,18 @@ Check every resulting image before committing it. Keep Paper as the canonical
 public appearance. Use a local isolated demo; never point the capture at a
 household installation.
 
-The household sign-in preview uses fictional profiles and bundled profile marks.
-The demo uses the same **Who’s reading?** picker with adult and child choices and
-no password. The household preview uses a mocked API to show named profiles and
-their chosen marks. After building the frontend, start its preview on port 4173
-and run:
+The closing **A book for the next reader** section shows the demo profile picker. Refresh the adult owl and child fox from the
+local isolated demo:
 
 ```sh
-BOKHYLLE_DOCS_SELECT=sign-in-desktop.png,sign-in-mobile.png node frontend/scripts/capture-docs.mjs
-cp docs/media/sign-in-{desktop,mobile}.png website/assets/
+node frontend/scripts/capture-demo-entry.mjs
 ```
 
-Other detailed feature illustrations in the docs also use fictional data from
-`capture-docs.mjs`. That script leaves the demo-based Home, library, and reader
+This updates the matching README and website images at 1280 × 800, like the
+household sign-in. Set `BOKHYLLE_DEMO_BASE` when the demo is not on loopback
+port 8081. The script refuses ordinary household installations.
+
+The separate household sign-in and other detailed feature illustrations in the docs use fictional data from `capture-docs.mjs`. That script leaves the demo-based Home, library, and reader
 assets alone.
 
 The site uses the app's Paper palette and bookshelf mark. Keep

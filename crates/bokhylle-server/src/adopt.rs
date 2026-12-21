@@ -10,7 +10,7 @@ use bokhylle_importer::{ExpectedImport, ImportCandidate, Inspection, Limits};
 
 use crate::AppState;
 use crate::error::AppError;
-use crate::settings;
+use crate::{paths, settings};
 
 const MAX_REPORTED: usize = 25;
 /// Collection torrents (anthologies, "top 100" bundles) can hold hundreds of
@@ -117,15 +117,10 @@ pub async fn run(state: &AppState) -> Result<(), AppError> {
         .await
         .map_err(|error| AppError::Unprocessable(format!("could not list downloads: {error}")))?;
 
-    let staging = state
-        .paths
-        .config_dir
-        .join("staging")
-        .join("import-downloads");
     let mut placed_digests: Vec<String> = Vec::new();
 
     for torrent in torrents {
-        match adopt_torrent(state, &torrent, &staging, &placed_digests).await {
+        match adopt_torrent(state, &torrent, &placed_digests).await {
             Ok(Outcome::Processed { imported, already }) => {
                 for book in &imported {
                     placed_digests.push(book.digest.clone());
@@ -176,7 +171,6 @@ struct Adopted {
 async fn adopt_torrent(
     state: &AppState,
     torrent: &TorrentInfo,
-    staging_root: &Path,
     placed_digests: &[String],
 ) -> Result<Outcome, AppError> {
     if torrent.progress < 1.0 {
@@ -204,24 +198,8 @@ async fn adopt_torrent(
         .clone()
         .filter(|path| !path.trim().is_empty())
         .unwrap_or_else(|| format!("{}/{}", torrent.save_path, torrent.name));
-    let content = Path::new(&content);
-    if !content.exists() {
-        return Err(AppError::Unprocessable(
-            "the download path is not visible to Bokhylle; check that the downloads mount matches the download client's path".to_string(),
-        ));
-    }
-    if !crate::paths::is_within(&state.paths.downloads_dir, content) {
-        return Err(AppError::Unprocessable(
-            "the download path is outside the downloads directory".to_string(),
-        ));
-    }
-
-    let staging = staging_root.join(&torrent.hash);
-    if staging.exists() {
-        let _ = std::fs::remove_dir_all(&staging);
-    }
-    std::fs::create_dir_all(&staging)?;
-
+    let downloads = state.paths.downloads_dir.clone();
+    let config = state.paths.config_dir.clone();
     let expected = ExpectedImport {
         title: torrent.name.clone(),
         authors: Vec::new(),
@@ -232,11 +210,48 @@ async fn adopt_torrent(
         max_files: MAX_ADOPTED_FILES,
         ..Limits::default()
     };
-    let inspection =
-        bokhylle_importer::inspect(content, &staging, &expected, &limits).map_err(|error| {
-            AppError::Unprocessable(format!("could not inspect the download: {error}"))
+    // Only the application chooses the scratch directory. Independent jobs
+    // never remove or reuse a directory named by a download client.
+    let (staging, inspection) = paths::blocking(move || {
+        let content = Path::new(&content).canonicalize().map_err(|_| {
+            AppError::Unprocessable(
+                "The download path is not visible to Bokhylle. Check the downloads mount.".into(),
+            )
         })?;
+        if !paths::is_within(&downloads, &content) {
+            return Err(AppError::Unprocessable(
+                "The download path is outside the downloads directory.".into(),
+            ));
+        }
+        let staging =
+            paths::staging_dir(&config, "import-downloads")?.join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&staging)?;
+        let inspection = bokhylle_importer::inspect(&content, &staging, &expected, &limits)
+            .map_err(|error| {
+                AppError::Unprocessable(format!("Could not inspect the download. {error}"))
+            });
+        Ok((staging, inspection))
+    })
+    .await?;
+    let result = match inspection {
+        Ok(inspection) => {
+            import_candidates(state, torrent, &staging, placed_digests, inspection).await
+        }
+        Err(error) => Err(error),
+    };
+    if let Err(error) = tokio::fs::remove_dir_all(&staging).await {
+        tracing::warn!(%error, "import.adopted.cleanup_failed");
+    }
+    result
+}
 
+async fn import_candidates(
+    state: &AppState,
+    torrent: &TorrentInfo,
+    staging: &Path,
+    placed_digests: &[String],
+    inspection: Inspection,
+) -> Result<Outcome, AppError> {
     let candidates = match inspection {
         Inspection::Selected(candidate) => vec![candidate],
         Inspection::NeedsReview { candidates, .. } => candidates,
@@ -250,7 +265,18 @@ async fn adopt_torrent(
     let mut already: u64 = 0;
 
     for candidate in best_per_book(candidates) {
-        let digest = crate::library::hash_file(&candidate.path)?;
+        let path = candidate.path.clone();
+        let stage = staging.to_path_buf();
+        let downloads = state.paths.downloads_dir.clone();
+        let digest = paths::blocking(move || {
+            if !paths::is_within(&downloads, &path) && !paths::is_within(&stage, &path) {
+                return Err(AppError::Unprocessable(
+                    "The selected book left the downloads folder.".into(),
+                ));
+            }
+            crate::library::hash_file(&path)
+        })
+        .await?;
         let known: i64 = sqlx::query_scalar("SELECT count(*) FROM book_files WHERE sha256 = ?")
             .bind(&digest)
             .fetch_one(&state.db)
@@ -267,8 +293,17 @@ async fn adopt_torrent(
         let title = candidate_title(&candidate, torrent);
         let format = BookFormat::from_extension(&candidate.format).unwrap_or(BookFormat::Epub);
         let author = candidate.authors.first().cloned();
-        let target =
-            crate::import_pipeline::canonical_path_from(state, &title, author.as_deref(), format)?;
+        let job_state = state.clone();
+        let target_title = title.clone();
+        let target = paths::blocking(move || {
+            crate::import_pipeline::canonical_path_from(
+                &job_state,
+                &target_title,
+                author.as_deref(),
+                format,
+            )
+        })
+        .await?;
 
         crate::import_pipeline::place_file(state, &candidate.path, &target, &digest).await?;
         if let Err(error) = crate::library::index_placed_file(state, &target).await {

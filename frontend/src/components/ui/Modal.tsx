@@ -108,9 +108,9 @@ export function Modal({ title, description, onClose, children, headerAside, foot
         className={`flex max-h-[calc(100dvh-env(safe-area-inset-top))] w-full flex-col ${wide ? 'max-w-2xl' : 'max-w-lg'} rounded-t-panel bg-surface shadow-modal outline-none sm:max-h-[calc(100dvh-4rem)] sm:rounded-panel`}
         onClick={(event) => event.stopPropagation()}
       >
-        <div className="flex shrink-0 items-start justify-between gap-4 px-5 pt-5 sm:px-6 sm:pt-6">
+        <div className="flex shrink-0 items-start justify-between gap-4 px-[min(1.25rem,6.25vw)] pt-[min(1.25rem,6.25vw)] sm:px-6 sm:pt-6">
           <div className="min-w-0 flex-1">
-            <h2 className="font-display text-xl text-ink">{title}</h2>
+            <h2 className="font-display text-xl text-ink [overflow-wrap:anywhere]">{title}</h2>
             {description && <p className="mt-1 text-sm text-ink-muted">{description}</p>}
           </div>
           <div className="flex shrink-0 items-center">
@@ -121,7 +121,8 @@ export function Modal({ title, description, onClose, children, headerAside, foot
           </div>
         </div>
 
-        <div className={`min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-5 sm:px-6 ${footer ? '' : 'pb-[calc(1.25rem+env(safe-area-inset-bottom))]'}`}>
+        <div tabIndex={0} role="region" aria-label={`${title} details`}
+          className={`min-h-0 flex-1 overflow-y-auto overscroll-contain focus-visible:-outline-offset-2 px-[min(1.25rem,6.25vw)] py-5 sm:px-6 ${footer ? '' : 'pb-[calc(1.25rem+env(safe-area-inset-bottom))]'}`}>
           {children}
         </div>
 

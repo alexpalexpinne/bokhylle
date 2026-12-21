@@ -302,7 +302,7 @@ async fn import_one(
     format: BookFormat,
 ) -> Result<bool, AppError> {
     let pending: Option<String> = sqlx::query_scalar(
-        "SELECT id FROM watch_imports WHERE source_path = ? AND status = 'placing' LIMIT 1",
+        "SELECT id FROM watch_imports WHERE source_path = ? AND (status = 'placing' OR cleanup_pending = 1) LIMIT 1",
     )
     .bind(source.to_string_lossy().as_ref())
     .fetch_optional(&state.db)
@@ -310,73 +310,61 @@ async fn import_one(
     if pending.is_some() {
         return Ok(false);
     }
-    if !paths::is_within(root, source) {
-        return Err(AppError::Unprocessable(
-            "watch file left its configured folder".into(),
-        ));
-    }
     let id = Uuid::new_v4().to_string();
-    let staging_root = state.paths.config_dir.join("staging").join("watch");
-    std::fs::create_dir_all(&staging_root)?;
-    if !paths::is_within(&state.paths.config_dir, &staging_root) {
-        return Err(AppError::Unprocessable(
-            "watch staging path is outside config".into(),
-        ));
-    }
-    let staged = staging_root.join(format!("{id}.{}", format.as_str()));
+    let name = format!("{id}.{}", format.as_str());
+    let config = state.paths.config_dir.clone();
     let source_copy = source.to_path_buf();
-    let staged_copy = staged.clone();
-    let snapshot =
-        tokio::task::spawn_blocking(move || snapshot(&source_copy, &staged_copy, format))
-            .await
-            .map_err(|error| AppError::Unavailable(error.to_string()))?;
-    let (digest, title, author) = match snapshot {
-        Ok(value) => value,
-        Err(error) => {
-            let rejected_digest = if matches!(error, AppError::BadRequest(_)) {
-                let path = staged.clone();
-                tokio::task::spawn_blocking(move || library::hash_file(&path))
-                    .await
-                    .ok()
-                    .and_then(Result::ok)
-            } else {
-                None
-            };
-            let _ = std::fs::remove_file(&staged);
-            let _ = std::fs::remove_file(staged.with_extension("partial"));
-            if let Some(digest) = rejected_digest {
-                let root = root.to_path_buf();
-                let source = source.to_path_buf();
-                let _ =
-                    tokio::task::spawn_blocking(move || quarantine(&root, &source, &digest)).await;
-            }
-            return Err(error);
+    let watch = root.to_path_buf();
+    let (staged, (digest, title, author)) = paths::blocking(move || {
+        if !paths::is_within(&watch, &source_copy)
+            || !std::fs::symlink_metadata(&source_copy)?.is_file()
+        {
+            return Err(AppError::Unprocessable(
+                "watch file left its configured folder".into(),
+            ));
         }
-    };
-    let duplicate: Option<String> =
-        sqlx::query_scalar("SELECT path FROM book_files WHERE sha256 = ?")
+        let staged = paths::staging_dir(&config, "watch")?.join(name);
+        match snapshot(&source_copy, &staged, format) {
+            Ok(data) => Ok((staged, data)),
+            Err(error) => {
+                if matches!(error, AppError::BadRequest(_))
+                    && let Ok(digest) = library::hash_file(&staged)
+                    && let Err(reason) = quarantine(&watch, &source_copy, &digest)
+                {
+                    tracing::warn!(%reason, "watch_folder.review_failed");
+                }
+                let _ = std::fs::remove_file(&staged);
+                let _ = std::fs::remove_file(staged.with_extension("partial"));
+                Err(error)
+            }
+        }
+    })
+    .await?;
+    let duplicate: Option<(String, bool)> =
+        sqlx::query_as("SELECT path, delete_scope IS NULL AND replacement_sha256 IS NULL FROM book_files WHERE sha256 = ?")
             .bind(&digest)
             .fetch_optional(&state.db)
             .await?;
-    if let Some(duplicate) = duplicate {
+    if let Some((duplicate, available)) = duplicate {
         let library_root = state.paths.library_root.clone();
-        let expected = digest.clone();
-        let verified = tokio::task::spawn_blocking(move || {
-            let path = Path::new(&duplicate);
-            paths::is_within(&library_root, path)
-                && library::hash_file(path).is_ok_and(|actual| actual == expected)
+        let watch = root.to_path_buf();
+        let original = source.to_path_buf();
+        paths::blocking(move || {
+            if !available
+                || library::reconcile::verify(&library_root, Path::new(&duplicate), &digest)
+                    .is_err()
+            {
+                let _ = std::fs::remove_file(staged);
+                return Err(AppError::Unprocessable(
+                    "The library duplicate is missing or changed. The watch file was retained."
+                        .into(),
+                ));
+            }
+            remove_source_if_unchanged(&watch, &original, &digest)?;
+            std::fs::remove_file(staged)?;
+            Ok(())
         })
-        .await
-        .map_err(|error| AppError::Unavailable(error.to_string()))?;
-        if !verified {
-            let _ = tokio::fs::remove_file(&staged).await;
-            return Err(AppError::Unprocessable(
-                "the recorded library duplicate is missing or changed; the watch file was retained"
-                    .into(),
-            ));
-        }
-        remove_source_if_unchanged(root, source, &digest).await?;
-        std::fs::remove_file(&staged)?;
+        .await?;
         return Ok(false);
     }
     let state_copy = state.clone();
@@ -486,35 +474,30 @@ async fn finish(
     target: &Path,
     digest: &str,
 ) -> Result<(), AppError> {
-    if staged.exists() && !paths::is_within(&state.paths.config_dir.join("staging/watch"), staged) {
-        return Err(AppError::Unprocessable(
-            "watch staging file is outside its staging area".into(),
-        ));
-    }
-    if !paths::is_within(&state.paths.library_root, target.parent().unwrap_or(target))
-        || (target.exists() && !paths::is_within(&state.paths.library_root, target))
-    {
-        return Err(AppError::Unprocessable(
-            "watch target is outside the library".into(),
-        ));
-    }
-    if !target.exists() {
-        if !paths::is_within(&state.paths.config_dir.join("staging/watch"), staged) {
+    let config = state.paths.config_dir.clone();
+    let library = state.paths.library_root.clone();
+    let copy = staged.to_path_buf();
+    let placed = target.to_path_buf();
+    let exists = paths::blocking(move || {
+        let staging = paths::staging_dir(&config, "watch")?;
+        let has_snapshot = paths::existing_library_file(&staging, &copy)?.is_some();
+        let already_placed = paths::existing_library_file(&library, &placed)?.is_some();
+        if !already_placed && !has_snapshot {
             return Err(AppError::Unprocessable(
                 "watch staging file is missing or outside config".into(),
             ));
         }
+        Ok(already_placed)
+    })
+    .await?;
+    if !exists {
         import_pipeline::place_file(state, staged, target, digest).await?;
     }
     let target_copy = target.to_path_buf();
-    let actual = tokio::task::spawn_blocking(move || library::hash_file(&target_copy))
-        .await
-        .map_err(|error| AppError::Unavailable(error.to_string()))??;
-    if actual != digest {
-        return Err(AppError::Unprocessable(
-            "watch target digest does not match the staged file".into(),
-        ));
-    }
+    let library_root = state.paths.library_root.clone();
+    let expected = digest.to_owned();
+    paths::blocking(move || library::reconcile::verify(&library_root, &target_copy, &expected))
+        .await?;
     library::index_placed_file_with_filename(state, target, source).await?;
     sqlx::query(
         "UPDATE watch_imports SET status = 'imported', error_message = NULL, cleanup_pending = 1, updated_at = unixepoch() WHERE id = ?",
@@ -532,41 +515,55 @@ async fn cleanup_completed(
     staged: &Path,
     digest: &str,
 ) -> Result<(), AppError> {
-    if staged.exists() && !paths::is_within(&state.paths.config_dir.join("staging/watch"), staged) {
-        return Err(AppError::Unprocessable(
-            "watch staging file is outside its staging area".into(),
-        ));
-    }
+    // An imported row may be days old when cleanup restarts. Check the
+    // current verified location (including moves) before removing either
+    // input. A missing, replaced or pending-delete file is not proof.
+    let target: Option<String> =
+        sqlx::query_scalar("SELECT path FROM available_book_files WHERE sha256 = ?")
+            .bind(digest)
+            .fetch_optional(&state.db)
+            .await?;
+    let target = target.ok_or_else(|| {
+        AppError::Conflict(
+            "Watch cleanup is waiting for the indexed library copy. Restore it and scan again."
+                .into(),
+        )
+    })?;
+    let library_root = state.paths.library_root.clone();
+    let config = state.paths.config_dir.clone();
     let root = configured_root(state).await?;
-    remove_source_if_unchanged(&root, source, digest).await?;
-    match tokio::fs::remove_file(staged).await {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
-    }
+    let original = source.to_path_buf();
+    let copy = staged.to_path_buf();
+    let expected = digest.to_owned();
+    paths::blocking(move || {
+        let staging = paths::staging_dir(&config, "watch")?;
+        let snapshot = paths::existing_library_file(&staging, &copy)?;
+        if let Some(path) = &snapshot {
+            library::reconcile::verify(&staging, path, &expected)?;
+        }
+        library::reconcile::verify(&library_root, Path::new(&target), &expected).map_err(|_| {
+            AppError::Conflict(
+                "Watch cleanup paused. Restore the missing or changed library copy and scan again."
+                    .into(),
+            )
+        })?;
+        remove_source_if_unchanged(&root, &original, &expected)?;
+        if let Some(path) = snapshot {
+            std::fs::remove_file(path)?;
+        }
+        Ok(())
+    })
+    .await?;
     sqlx::query("UPDATE watch_imports SET cleanup_pending = 0, error_message = NULL, updated_at = unixepoch() WHERE id = ?")
         .bind(id).execute(&state.db).await?;
     Ok(())
 }
 
-async fn remove_source_if_unchanged(
-    root: &Path,
-    source: &Path,
-    digest: &str,
-) -> Result<(), AppError> {
-    if !paths::is_within(root, source)
-        || std::fs::symlink_metadata(source)?.file_type().is_symlink()
+fn remove_source_if_unchanged(root: &Path, source: &Path, digest: &str) -> Result<(), AppError> {
+    if let Some(source) = paths::existing_library_file(root, source)?
+        && library::hash_file(&source)? == digest
     {
-        return Ok(());
+        std::fs::remove_file(source)?;
     }
-    let source = source.to_path_buf();
-    let digest = digest.to_string();
-    tokio::task::spawn_blocking(move || {
-        if library::hash_file(&source)? == digest {
-            std::fs::remove_file(source)?;
-        }
-        Ok::<_, AppError>(())
-    })
-    .await
-    .map_err(|error| AppError::Unavailable(error.to_string()))?
+    Ok(())
 }

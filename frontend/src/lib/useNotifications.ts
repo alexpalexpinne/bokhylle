@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { requestsChanged } from './requestDecision'
 import { ApiError } from '../api/client'
 import {
   type NotificationsResponse,
@@ -36,7 +37,11 @@ export function useNotifications(profile: string) {
   useEffect(() => {
     load()
     const timer = setInterval(load, 60000)
-    return () => clearInterval(timer)
+    window.addEventListener(requestsChanged, load)
+    return () => {
+      clearInterval(timer)
+      window.removeEventListener(requestsChanged, load)
+    }
   }, [load])
 
   const markRead = useCallback(async () => {
@@ -65,11 +70,16 @@ export function useNotifications(profile: string) {
     })
   }, [profile])
 
-  const removePendingRequest = useCallback((id: number) => {
+  const removePendingRequest = useCallback((id: number, message: string) => {
     if (activeProfile.current !== profile) return
     revision.current += 1
     setData((current) => current && ({
       ...current,
+      items: current.items.map((item) => item.kind === 'request' && item.requestId === id
+        ? { ...item, read: true, title: message, body: null }
+        : item),
+      unread: Math.max(0, current.unread - current.items.filter((item) =>
+        !item.read && item.kind === 'request' && item.requestId === id).length),
       pendingRequests: Math.max(0, current.pendingRequests - (current.pendingRequestItems.some((item) => item.id === id) ? 1 : 0)),
       pendingRequestItems: current.pendingRequestItems.filter((item) => item.id !== id),
     }))
@@ -82,6 +92,5 @@ export function useNotifications(profile: string) {
     markRead,
     dismiss,
     removePendingRequest,
-    reload: load,
   }
 }

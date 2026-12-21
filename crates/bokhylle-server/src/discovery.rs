@@ -738,7 +738,7 @@ async fn local_matches(
         let (language, languages, publication_year) = if has_files {
             let file_editions: Vec<(Option<String>, Option<i64>)> = sqlx::query_as(
                 "SELECT e.language, e.publication_year
-                 FROM book_files f JOIN editions e ON e.id = f.edition_id
+                 FROM available_book_files f JOIN editions e ON e.id = f.edition_id
                  WHERE e.book_id = ? ORDER BY f.id",
             )
             .bind(id)
@@ -981,7 +981,7 @@ async fn find_owned_book(
 async fn primary_file_id(pool: &SqlitePool, book_id: i64) -> Result<Option<i64>, AppError> {
     Ok(sqlx::query_scalar(
         "SELECT f.id
-         FROM book_files f
+         FROM available_book_files f
          JOIN editions e ON e.id = f.edition_id
          WHERE e.book_id = ?
          ORDER BY CASE f.format WHEN 'epub' THEN 0 ELSE 1 END, f.id
@@ -995,7 +995,7 @@ async fn primary_file_id(pool: &SqlitePool, book_id: i64) -> Result<Option<i64>,
 async fn has_files(pool: &SqlitePool, book_id: i64) -> Result<bool, AppError> {
     let exists: i64 = sqlx::query_scalar(
         "SELECT EXISTS(
-            SELECT 1 FROM book_files f
+            SELECT 1 FROM available_book_files f
             JOIN editions e ON e.id = f.edition_id
             WHERE e.book_id = ?
          )",
@@ -1103,7 +1103,7 @@ pub async fn detail_visible(
         if has_files(&state.db, book_id).await? {
             status = DiscoveryStatus::InLibrary;
             let file: Option<(i64, Option<String>)> = sqlx::query_as(
-                "SELECT f.id, e.language FROM book_files f
+                "SELECT f.id, e.language FROM available_book_files f
                  JOIN editions e ON e.id = f.edition_id
                  WHERE e.book_id = ?
                  ORDER BY CASE f.format WHEN 'epub' THEN 0 ELSE 1 END, f.id
@@ -1115,7 +1115,7 @@ pub async fn detail_visible(
             owned_file_id = file.as_ref().map(|(id, _)| *id);
             language = file.and_then(|(_, language)| language);
             languages = sqlx::query_scalar(
-                "SELECT DISTINCT e.language FROM book_files f
+                "SELECT DISTINCT e.language FROM available_book_files f
                  JOIN editions e ON e.id = f.edition_id
                  WHERE e.book_id = ? AND e.language IS NOT NULL ORDER BY e.language",
             )

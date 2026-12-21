@@ -121,7 +121,9 @@ pub async fn create_for_book_with_sharing(
             requester = user.id,
             "request.created"
         );
-        notify_admins(state, user.id, book_id).await;
+        if let Err(error) = crate::notifications::pending_request(&state.db, id, None).await {
+            tracing::warn!(%error, request_id = id, "request.notification_failed");
+        }
     }
     let request = book_requests::get(&state.db, id)
         .await?
@@ -214,6 +216,8 @@ pub async fn approve(
         crate::user_books::add_tx(&mut tx, request.user_id, request.book_id, "book_request")
             .await?;
         apply_request_sharing(&mut tx, id, request.user_id, request.book_id).await?;
+        crate::notifications::resolve_request(&mut tx, id, crate::notifications::Decision::OnShelf)
+            .await?;
         tx.commit().await?;
 
         tracing::info!(
@@ -317,6 +321,8 @@ pub async fn approve(
     .execute(&mut *tx)
     .await?;
     apply_request_sharing(&mut tx, id, request.user_id, request.book_id).await?;
+    crate::notifications::resolve_request(&mut tx, id, crate::notifications::Decision::Acquiring)
+        .await?;
     tx.commit().await?;
 
     tracing::info!(
@@ -380,40 +386,6 @@ pub async fn decline(
     book_requests::get(&state.db, id)
         .await?
         .ok_or_else(|| AppError::NotFound("request not found".to_string()))
-}
-
-async fn notify_admins(state: &AppState, requester_id: i64, book_id: i64) {
-    let requester: Option<String> =
-        sqlx::query_scalar("SELECT COALESCE(display_name, username) FROM users WHERE id = ?")
-            .bind(requester_id)
-            .fetch_optional(&state.db)
-            .await
-            .ok()
-            .flatten();
-    let requester = requester.unwrap_or_else(|| "Someone".to_string());
-    let admins: Vec<i64> = sqlx::query_scalar(
-        "SELECT id FROM users
-         WHERE profile_type = 'adult' AND role = 'admin' AND disabled = 0 AND id != ?
-         ORDER BY id",
-    )
-    .bind(requester_id)
-    .fetch_all(&state.db)
-    .await
-    .unwrap_or_default();
-
-    for adult_id in admins {
-        crate::notifications::create_for_book(
-            &state.db,
-            adult_id,
-            Some(book_id),
-            "request",
-            &format!("{requester} requested a book"),
-            Some("Open Requests to approve or decline."),
-            None,
-        )
-        .await
-        .ok();
-    }
 }
 
 async fn apply_request_sharing(

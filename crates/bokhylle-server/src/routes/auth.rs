@@ -517,7 +517,7 @@ async fn preference_books(
     let rows: Vec<LikedBookRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT b.id, b.title,
                 EXISTS (
-                    SELECT 1 FROM book_files f
+                    SELECT 1 FROM available_book_files f
                     JOIN editions e ON e.id = f.edition_id
                     WHERE e.book_id = b.id
                 ) AS readable,
@@ -583,7 +583,7 @@ pub async fn profile_stats(
             (SELECT count(*) FROM user_books ub
              WHERE ub.user_id = ? AND ub.on_shelf = 1
                AND EXISTS (
-                 SELECT 1 FROM book_files f
+                 SELECT 1 FROM available_book_files f
                  JOIN editions e ON e.id = f.edition_id
                  WHERE e.book_id = ub.book_id
                )),

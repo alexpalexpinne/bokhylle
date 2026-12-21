@@ -23,6 +23,7 @@ export type AuthorProfile = components['schemas']['AuthorProfileView']
 export type BookSort = 'recent' | 'title' | 'author'
 
 export type BookFilters = {
+  q?: string
   mine?: boolean
   /// One member's shelf (adults browsing a child's shelf, for example).
   user?: number
@@ -63,7 +64,7 @@ export function fetchBooks(
   filters: BookFilters = {},
 ) {
   return apiRoute('/api/books', '/api/books', {
-    query: { sort, page, pageSize, ...filterQuery(filters), letter: filters.letter || undefined },
+    query: { sort, page, pageSize, q: filters.q || undefined, ...filterQuery(filters), letter: filters.letter || undefined },
   })
 }
 
@@ -170,11 +171,13 @@ export function fetchAuthors(
   mine = true,
   following = false,
   user?: number,
+  limit?: number,
 ) {
   return apiRoute('/api/authors', '/api/authors', {
     query: {
       ...(user ? { user } : mine ? {} : { scope: 'household' }),
       ...(following ? { following: true } : {}),
+      limit,
     },
   })
 }

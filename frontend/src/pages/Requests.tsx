@@ -18,6 +18,7 @@ import { Button } from '../components/ui/Button'
 import { MetaLine } from '../components/ui/MetaLine'
 import { PageHeader } from '../components/ui/PageHeader'
 import { SectionMark } from '../components/ui/SectionMark'
+import { decisionMessage, requestsChanged } from '../lib/requestDecision'
 import { useLinkedItemRef } from '../lib/useLinkedItemRef'
 
 const PHASE_COPY: Record<BookRequest['phase'], string> = {
@@ -69,20 +70,18 @@ export function Requests() {
   const [busy, setBusy] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
-  const searchSeq = useRef(0)
   const loadSeq = useRef(0)
 
-  function load() {
+  function load(active: () => boolean = () => true) {
     const generation = ++loadSeq.current
-    setRequestsState((current) => ({ ...current, loading: true, error: null }))
     fetchBookRequests()
       .then((data) => {
-        if (generation === loadSeq.current) {
+        if (active() && generation === loadSeq.current) {
           setRequestsState({ items: data.items, loading: false, error: null })
         }
       })
       .catch((caught: unknown) => {
-        if (generation === loadSeq.current) {
+        if (active() && generation === loadSeq.current) {
           setRequestsState({
             items: [],
             loading: false,
@@ -92,32 +91,43 @@ export function Requests() {
       })
   }
 
-  useEffect(() => {
+  function reload() {
+    setRequestsState((current) => ({ ...current, loading: true, error: null }))
     load()
-  }, [searchParams])
+  }
 
   useEffect(() => {
-    const trimmed = query.trim()
-    if (trimmed.length < 2) {
-      setSearch({ queryKey: trimmed, items: [], loading: false, error: null })
-      return
+    let active = true
+    const refresh = () => load(() => active)
+    refresh()
+    window.addEventListener(requestsChanged, refresh)
+    return () => {
+      active = false
+      window.removeEventListener(requestsChanged, refresh)
     }
-    const generation = ++searchSeq.current
-    setSearch((current) => ({
-      queryKey: trimmed,
-      items: current.queryKey === trimmed ? current.items : [],
-      loading: true,
-      error: null,
-    }))
+  }, [searchParams])
+
+  function updateQuery(value: string) {
+    setQuery(value)
+    const queryKey = value.trim()
+    if (queryKey === query.trim()) return
+    setSearch({ queryKey, items: [], loading: queryKey.length >= 2, error: null })
+  }
+
+  const currentKey = query.trim()
+  useEffect(() => {
+    const trimmed = currentKey
+    if (trimmed.length < 2) return
+    let active = true
     const timer = setTimeout(() => {
       searchRequestCatalogue(trimmed)
         .then((data) => {
-          if (generation === searchSeq.current) {
+          if (active) {
             setSearch({ queryKey: trimmed, items: data.items, loading: false, error: null })
           }
         })
         .catch((caught: unknown) => {
-          if (generation === searchSeq.current) {
+          if (active) {
             setSearch({
               queryKey: trimmed,
               items: [],
@@ -127,8 +137,11 @@ export function Requests() {
           }
         })
     }, 250)
-    return () => clearTimeout(timer)
-  }, [query])
+    return () => {
+      clearTimeout(timer)
+      active = false
+    }
+  }, [currentKey])
 
   async function ask(book: RequestableBook) {
     const key = `${book.provider}|${book.providerKey}`
@@ -144,7 +157,7 @@ export function Requests() {
           : `Asked for “${book.title}” — an administrator can approve it.`,
       )
       setRequested((current) => ({ ...current, [key]: true }))
-      load()
+      reload()
     } catch (caught) {
       setError(caught instanceof ApiError ? caught.message : 'Could not ask for this book')
     } finally {
@@ -156,18 +169,9 @@ export function Requests() {
     setBusy(request.id)
     setError(null)
     try {
-      if (approve) {
-        const result = await approveBookRequest(request.id)
-        setNotice(result.request.deliveryStatus === 'FAILED'
-          ? `Approved “${request.title}”, but reader delivery failed. Check Delivery history in Settings.`
-          : result.request.deliveryStatus === 'SENT'
-            ? `Approved “${request.title}” and sent it to the reader.`
-            : `Approved “${request.title}”.`)
-      } else {
-        await declineBookRequest(request.id)
-        setNotice(`Declined “${request.title}”.`)
-      }
-      load()
+      const result = await (approve ? approveBookRequest(request.id) : declineBookRequest(request.id))
+      setNotice(decisionMessage(result.request))
+      window.dispatchEvent(new Event(requestsChanged))
     } catch (caught) {
       setError(caught instanceof ApiError ? caught.message : 'Could not update the request')
     } finally {
@@ -175,7 +179,6 @@ export function Requests() {
     }
   }
 
-  const currentKey = query.trim()
   const searchItems = search.queryKey === currentKey ? search.items : []
   const pending = requestsState.items.filter((request) => request.status === 'requested')
   const others = requestsState.items.filter((request) => request.status !== 'requested')
@@ -219,7 +222,7 @@ export function Requests() {
             <Search size={16} className="shrink-0 text-ink-faint" aria-hidden />
             <input
               value={query}
-              onChange={(event) => setQuery(event.target.value)}
+              onChange={(event) => updateQuery(event.target.value)}
               placeholder="Search books by title, author or ISBN"
               aria-label="Search the request catalogue"
               className="h-9 min-w-0 flex-1 bg-transparent font-display text-base text-ink outline-none placeholder:text-ink-faint focus-visible:outline-none"
@@ -284,7 +287,7 @@ export function Requests() {
         ) : requestsState.error ? (
           <div className="mt-5 flex flex-col items-start gap-3 border-l-2 border-danger pl-4">
             <p className="text-sm text-danger">{requestsState.error}</p>
-            <Button variant="ghost" size="sm" onClick={() => load()}>
+            <Button variant="ghost" size="sm" onClick={reload}>
               Try again
             </Button>
           </div>

@@ -7,7 +7,6 @@ import {
   fetchBrowserPosition,
   fetchEpubBytes,
   contentUrl,
-  positionUrl,
   saveBrowserPosition,
   setBookCompletion,
   setReadingDirection,
@@ -18,9 +17,9 @@ import { useAuth } from '../../auth/useAuth'
 import { Button } from '../../components/ui/Button'
 import { DEFAULT_READER_APPEARANCE, readReaderAppearance, storeReaderAppearance, type ReaderAppearance } from '../../lib/readerAppearance'
 import { readStoredTheme, resolvedTheme } from '../../theme'
-import { EpubAdapter } from './EpubAdapter'
-import { PdfAdapter } from './PdfAdapter'
-import { ImageAdapter } from './ImageAdapter'
+import { homeSnapshotGeneration, notifyProgressChanged } from '../../lib/homeSnapshot'
+import { PositionQueue, finishPositionSaves, waitForPositionSaves, type SaveResult } from './PositionQueue'
+import { ReaderPanel } from './ReaderPanel'
 import { positionLocator, type ReaderEngine, type ReaderPosition, type ReaderSearchHit, type ReaderTocEntry } from './ReaderEngine'
 import { resolveReadingDirection, type ReadingDirection } from './readingDirection'
 
@@ -36,6 +35,7 @@ const readerColors = [
 function errorText(caught: unknown): string {
   if (caught instanceof ApiError) {
     if (caught.status === 401 || caught.status === 403 || caught.status === 404) return 'This file is missing or you no longer have access to it.'
+    if (caught.status === 409) return 'This file changed while it was open. Return to the book to reopen the current file.'
     return caught.message
   }
   if (caught instanceof DOMException && caught.name === 'AbortError') return 'Loading stopped.'
@@ -53,9 +53,14 @@ function TocList({ items, open }: { items: ReaderTocEntry[]; open: (target: stri
 
 export function ReaderPage() {
   const { bookId, fileId } = useParams()
-  const id = Number(bookId)
-  const file = Number(fileId)
   const { user } = useAuth()
+  const [attempt, setAttempt] = useState(0)
+  if (!user) return null
+  return <ReaderSession key={`${user.id}:${bookId}:${fileId}:${attempt}`}
+    id={Number(bookId)} file={Number(fileId)} userId={user.id} reopen={() => setAttempt((value) => value + 1)} />
+}
+
+function ReaderSession({ id, file, userId, reopen }: { id: number; file: number; userId: number; reopen: () => void }) {
   const mount = useRef<HTMLDivElement>(null)
   const readerRoot = useRef<HTMLDivElement>(null)
   const touchStart = useRef<{ x: number; y: number } | null>(null)
@@ -66,20 +71,19 @@ export function ReaderPage() {
   const externalSyncBlocked = useRef(false)
   const sha = useRef('')
   const completedRef = useRef(false)
-  const saving = useRef(false)
-  const pendingSave = useRef<Promise<void> | null>(null)
+  const saves = useRef<PositionQueue<ReaderPosition> | null>(null)
+  const [unsynced, setUnsynced] = useState(false)
   const conflicted = useRef(false)
   const suspendSave = useRef(false)
   const awaitUserNavigation = useRef(false)
   const lastSaved = useRef('')
-  const flush = useRef<() => void>(() => {})
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [book, setBook] = useState<BookDetail | null>(null)
   const [phase, setPhase] = useState<'loading' | 'ready' | 'error'>('loading')
   const [error, setError] = useState<string | null>(null)
   const [location, setLocation] = useState<ReaderPosition | null>(null)
   const [format, setFormat] = useState<'epub' | 'pdf' | 'cbz'>('epub')
   const [completed, setCompleted] = useState(false)
+  const [confirmRestart, setConfirmRestart] = useState(false)
   const [completionBusy, setCompletionBusy] = useState(false)
   const [completionError, setCompletionError] = useState<string | null>(null)
   const [newer, setNewer] = useState<(BrowserPosition & { external?: boolean }) | null>(null)
@@ -91,7 +95,7 @@ export function ReaderPage() {
   const [searchError, setSearchError] = useState<string | null>(null)
   const [toc, setToc] = useState<ReaderTocEntry[]>([])
   const [searching, setSearching] = useState(false)
-  const [appearance, setAppearance] = useState(() => readReaderAppearance(user?.id))
+  const [appearance, setAppearance] = useState(() => readReaderAppearance(userId))
   const appearanceRef = useRef(appearance)
   const [appearanceBusy, setAppearanceBusy] = useState(false)
   const [appearanceError, setAppearanceError] = useState<string | null>(null)
@@ -99,7 +103,6 @@ export function ReaderPage() {
   const appearanceUpdating = useRef(false)
   const appearanceRequest = useRef(0)
   const skipReadyAppearance = useRef(false)
-  const saveNow = useRef<() => Promise<void>>(() => Promise.resolve())
   const [resolvedAppTheme, setResolvedAppTheme] = useState(() => resolvedTheme(readStoredTheme()))
   const appTheme = useRef(resolvedAppTheme)
   const [epubTypography, setEpubTypography] = useState(true)
@@ -119,10 +122,9 @@ export function ReaderPage() {
   const beginNavigation = useCallback(() => {
     if (appearanceWorkRunning.current) return false
     if (awaitUserNavigation.current) {
-      // Until the rendition reports the new location, the draft may still be
-      // the page it rendered before applying KOReader's XPointer.
+      // Ignore the location reported during reflow or KOReader restoration.
+      // Keep any real page turn still waiting for a retry.
       draft.current = null
-      if (timer.current) clearTimeout(timer.current)
     }
     awaitUserNavigation.current = false
     return true
@@ -138,10 +140,9 @@ export function ReaderPage() {
       try {
         // Finish a real page turn before protecting the position from reflow.
         await adapter.current?.waitForNavigation?.()
-        if (timer.current || pendingSave.current) await saveNow.current()
+        await saves.current?.flush()
         appearanceUpdating.current = true
         awaitUserNavigation.current = true
-        if (timer.current) clearTimeout(timer.current)
         const anchor = draft.current?.type === 'epub' ? draft.current.cfi : undefined
         while (adapter.current?.type === 'epub') {
           const request = appearanceRequest.current
@@ -165,38 +166,78 @@ export function ReaderPage() {
     let active = true
     let checkingAccess = false
     const controller = new AbortController()
-    const url = positionUrl(id, file)
+    const generation = homeSnapshotGeneration()
+    const sessionKey = `${generation}:${userId}:${id}:${file}`
+    const sameProfile = () => generation === homeSnapshotGeneration()
+    const queue = new PositionQueue(saveDraft)
+    saves.current = queue
 
-    function saveKey(value: ReaderPosition, isComplete: boolean) {
-      return `${positionLocator(value)}|${value.percentage}|${isComplete}`
+    function stopReading(message: string) {
+      queue.clear()
+      draft.current = null
+      sha.current = ''
+      if (!active) return
+      adapter.current?.destroy()
+      adapter.current = null
+      mount.current?.replaceChildren()
+      setUnsynced(false)
+      setNewer(null)
+      setLocation(null)
+      setBook(null)
+      setCompleted(false)
+      setPanel(null)
+      setSyncWarning(null)
+      setError(message)
+      setPhase('error')
     }
 
-    function saveDraft() {
-      if (saving.current && pendingSave.current) return pendingSave.current
-      const task = saveDraftOnce()
-      pendingSave.current = task
-      void task.finally(() => { if (pendingSave.current === task) pendingSave.current = null })
-      return task
+    function stillCurrent(state: Awaited<ReturnType<typeof fetchBrowserPosition>>) {
+      if (!sameProfile() || state.userId !== userId) {
+        stopReading('The active profile changed. Reopen the book with the right profile.')
+        return false
+      }
+      if (state.sha256 !== sha.current) {
+        stopReading('This file changed while it was open. Return to the book to reopen the current file.')
+        return false
+      }
+      return true
     }
 
-    async function saveDraftOnce() {
-      if (saving.current || suspendSave.current || appearanceUpdating.current || conflicted.current || awaitUserNavigation.current || !draft.current || !sha.current) return
-      const current = draft.current
+    function showConflict(state: Awaited<ReturnType<typeof fetchBrowserPosition>>) {
+      queue.clear()
+      conflicted.current = true
+      setUnsynced(false)
+      externalRevision.current = state.external?.revision ?? 0
+      if (state.external?.source === 'koreader' && (!state.position || state.external.updatedAt >= state.position.updatedAt)) {
+        setNewer({ locator: state.external.locator, percentage: state.external.percentage, completed: false, revision: state.position?.revision ?? 0, updatedAt: state.external.updatedAt, external: true })
+      } else if (state.position) {
+        setNewer(state.position)
+      } else {
+        setSyncWarning('Your saved position was cleared. Reopen the book to continue saving.')
+      }
+    }
+
+    async function saveDraft(current: ReaderPosition): Promise<SaveResult> {
+      if (!sameProfile() || conflicted.current || !sha.current) return 'stop'
       const isComplete = completedRef.current
-      const key = saveKey(current, isComplete)
-      if (key === lastSaved.current) return
-      saving.current = true
+      const key = `${positionLocator(current)}|${current.percentage}|${isComplete}`
+      if (key === lastSaved.current) {
+        if (active) setUnsynced(false)
+        return 'saved'
+      }
       try {
         let externalLocator: string | undefined
-        if (current.type === 'epub' && adapter.current?.toExternal && !externalSyncBlocked.current) {
+        if (active && current.type === 'epub' && adapter.current?.toExternal && !externalSyncBlocked.current) {
           try {
             externalLocator = await adapter.current.toExternal(current)
-            setSyncWarning(null)
+            if (active) setSyncWarning(null)
           } catch {
-            setSyncWarning('This EPUB position could not be shared with KOReader. Browser progress is still saved.')
+            if (active) setSyncWarning('This EPUB position could not be shared with KOReader. Browser progress is saved separately.')
           }
         }
+        if (!sameProfile() || conflicted.current || !sha.current) return 'stop'
         const state = await saveBrowserPosition(id, file, {
+          expectedUserId: userId,
           sha256: sha.current,
           locator: positionLocator(current),
           percentage: current.percentage,
@@ -205,68 +246,59 @@ export function ReaderPage() {
           expectedExternalRevision: externalRevision.current,
           externalLocator,
         })
-        if (!active) return
-        revision.current = state.position?.revision ?? revision.current
+        if (!stillCurrent(state)) return 'stop'
+        if (state.position?.locator !== positionLocator(current) || state.position.completed !== isComplete) {
+          if (active) showConflict(state)
+          return 'stop'
+        }
+        // A route transition can unmount the page while this PUT is in flight.
+        // The next queued draft still needs its predecessor's revisions.
+        revision.current = state.position.revision
         externalRevision.current = state.external?.revision ?? externalRevision.current
         lastSaved.current = key
+        if (active) setUnsynced(false)
+        notifyProgressChanged()
+        return 'saved'
       } catch (caught) {
-        if (!active) return
+        if (!sameProfile() || !sha.current || conflicted.current) return 'stop'
+        let failure = caught
         if (caught instanceof ApiError && caught.status === 409) {
-          conflicted.current = true
+          if (!active) return 'stop'
           try {
             const state = await fetchBrowserPosition(id, file)
-            if (!active) return
-            if (state.sha256 !== sha.current) {
-              setError('This file changed while it was open. Reload it before saving a position.')
-              setPhase('error')
-            } else {
-              externalRevision.current = state.external?.revision ?? 0
-              if (state.external?.source === 'koreader' && (!state.position || state.external.updatedAt >= state.position.updatedAt)) {
-                setNewer({ locator: state.external.locator, percentage: state.external.percentage, completed: false, revision: state.position?.revision ?? 0, updatedAt: state.external.updatedAt, external: true })
-              } else if (state.position) setNewer(state.position)
-              else {
-                revision.current = 0
-                conflicted.current = false
-              }
-            }
-          } catch {
-            setError('Your position changed in another tab. Reload the reader to continue saving.')
-            setPhase('error')
+            if (active && stillCurrent(state)) showConflict(state)
+            return 'stop'
+          } catch (refreshError) {
+            failure = refreshError
           }
-        } else {
-          setError(errorText(caught))
-          setPhase('error')
         }
-      } finally {
-        saving.current = false
-        if (active && !suspendSave.current && !conflicted.current && draft.current &&
-            saveKey(draft.current, completedRef.current) !== lastSaved.current) {
-          if (timer.current) clearTimeout(timer.current)
-          timer.current = setTimeout(() => void saveDraft(), 1500)
+        if (failure instanceof ApiError && [401, 403, 404, 409].includes(failure.status)) {
+          stopReading(errorText(failure))
+          return 'stop'
         }
+        if (active) setUnsynced(true)
+        return 'retry'
       }
     }
-    flush.current = () => void saveDraft()
-    saveNow.current = saveDraft
 
-    function onLocation(value: ReaderPosition) {
+    function onLocation(value: ReaderPosition, layoutOnly = false) {
       if (!active) return
       setLocation(value)
-      if (appearanceUpdating.current) return
+      if (appearanceUpdating.current || layoutOnly) return
       draft.current = value
       if (suspendSave.current || conflicted.current || awaitUserNavigation.current) return
-      if (timer.current) clearTimeout(timer.current)
-      timer.current = setTimeout(() => void saveDraft(), 1500)
+      queue.offer(value)
     }
 
     function onKeyDown(event: KeyboardEvent) {
       if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
       if (event.key === 'Escape') {
+        setConfirmRestart(false)
         setPanel(null)
         return
       }
       const target = event.target as HTMLElement | null
-      if (target?.closest('input, textarea, select, button, a, [contenteditable="true"]')) return
+      if (target?.closest('aside, [role="dialog"], input, textarea, select, button, a, [contenteditable="true"]')) return
       if (event.key === 'ArrowLeft') {
         event.preventDefault()
         if (!beginNavigation()) return
@@ -281,43 +313,31 @@ export function ReaderPage() {
     async function checkAccess() {
       if (!active || !adapter.current || checkingAccess) return
       checkingAccess = true
-      let lostAccess: string | null = null
       try {
         const state = await fetchBrowserPosition(id, file)
-        if (!active) return
-        if (state.sha256 === sha.current) {
-          if (state.external?.source === 'koreader' &&
-              state.external.revision !== externalRevision.current &&
-              (!state.position || state.external.updatedAt >= state.position.updatedAt)) {
-            externalRevision.current = state.external.revision
-            conflicted.current = true
-            setNewer({ locator: state.external.locator, percentage: state.external.percentage, completed: false, revision: state.position?.revision ?? revision.current, updatedAt: state.external.updatedAt, external: true })
-          }
-          return
-        }
-        lostAccess = 'This file changed while it was open. Return to the book to reopen the current file.'
+        if (!active || !stillCurrent(state)) return
+        if (queue.saving || suspendSave.current) return
+        const newerTab = state.position && state.position.revision > revision.current
+        const newerReader = state.external?.source === 'koreader' && state.external.revision > externalRevision.current &&
+          (!state.position || state.external.updatedAt >= state.position.updatedAt)
+        if (newerTab || newerReader) showConflict(state)
       } catch (caught) {
-        if (!active || !(caught instanceof ApiError) || ![401, 403, 404].includes(caught.status)) return
-        lostAccess = errorText(caught)
+        if (active && caught instanceof ApiError && [401, 403, 404, 409].includes(caught.status)) stopReading(errorText(caught))
       } finally {
-        if (active && lostAccess) {
-          draft.current = null
-          sha.current = ''
-          if (timer.current) clearTimeout(timer.current)
-          adapter.current?.destroy()
-          adapter.current = null
-          mount.current?.replaceChildren()
-          setError(lostAccess)
-          setPhase('error')
-        }
         checkingAccess = false
       }
     }
 
     async function open() {
       try {
+        await waitForPositionSaves(sessionKey)
+        if (!active || !sameProfile()) return
         const [detail, state] = await Promise.all([fetchBook(id), fetchBrowserPosition(id, file)])
         if (!active) return
+        if (!sameProfile() || state.userId !== userId) {
+          stopReading('The active profile changed. Reopen the book with the right profile.')
+          return
+        }
         const selected = detail.files.find((entry) => entry.id === file && (entry.format === 'epub' || entry.format === 'pdf' || entry.format === 'cbz'))
         if (!selected) throw new ApiError('Readable file not found', 'not_found', 404)
         setFormat(selected.format as 'epub' | 'pdf' | 'cbz')
@@ -351,7 +371,9 @@ export function ReaderPage() {
         let reader: ReaderEngine
         if (selected.format === 'epub') {
           suspendSave.current = true
-          const bytes = await fetchEpubBytes(id, file, controller.signal)
+          const [bytes, { EpubAdapter }] = await Promise.all([
+            fetchEpubBytes(id, file, controller.signal), import('./EpubAdapter'),
+          ])
           if (!active || !mount.current) return
           reader = await EpubAdapter.open(mount.current, bytes, resumeLocator, onLocation, onKeyDown, (embedded) => {
             effectiveDirection = resolveReadingDirection({ profileOverride: override, bookDirection: sharedDirection, seriesDirection: inheritedSeriesDirection, embeddedDirection: embedded })
@@ -372,10 +394,12 @@ export function ReaderPage() {
           }
           suspendSave.current = false
         } else if (selected.format === 'pdf') {
-          if (!mount.current) return
+          const { PdfAdapter } = await import('./PdfAdapter')
+          if (!active || !mount.current) return
           reader = await PdfAdapter.open(mount.current, contentUrl(id, file), Number(resumeLocator ?? 1), onLocation)
         } else {
-          if (!mount.current) return
+          const { ImageAdapter } = await import('./ImageAdapter')
+          if (!active || !mount.current) return
           reader = await ImageAdapter.open(mount.current, id, file, Number(resumeLocator ?? 1), onLocation)
         }
         if (!active) {
@@ -395,27 +419,11 @@ export function ReaderPage() {
     }
 
     function flushOnHide() {
-      if (document.visibilityState === 'hidden') void saveDraft()
+      if (document.visibilityState === 'hidden') void queue.flush()
+      else void checkAccess()
     }
-    function flushOnExit() {
-      if (!draft.current || conflicted.current || appearanceUpdating.current || awaitUserNavigation.current || saving.current || !sha.current) return
-      const key = saveKey(draft.current, completedRef.current)
-      if (key === lastSaved.current) return
-      void fetch(url, {
-        method: 'PUT',
-        credentials: 'include',
-        keepalive: true,
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          sha256: sha.current,
-          locator: positionLocator(draft.current),
-          percentage: draft.current.percentage,
-          completed: completedRef.current,
-          expectedRevision: revision.current,
-          expectedExternalRevision: externalRevision.current,
-        }),
-      })
-    }
+    const flushOnExit = () => { void queue.flush() }
+    const onOnline = () => { void queue.retry() }
 
     void open()
     const accessInterval = window.setInterval(() => void checkAccess(), 30_000)
@@ -423,11 +431,13 @@ export function ReaderPage() {
     window.addEventListener('keydown', onKeyDown)
     document.addEventListener('visibilitychange', flushOnHide)
     window.addEventListener('pagehide', flushOnExit)
+    window.addEventListener('online', onOnline)
     return () => {
-      flushOnExit()
       active = false
       controller.abort()
-      if (timer.current) clearTimeout(timer.current)
+      finishPositionSaves(sessionKey, queue.finish())
+      saves.current = null
+      window.removeEventListener('online', onOnline)
       window.clearInterval(accessInterval)
       window.removeEventListener('focus', checkAccess)
       window.removeEventListener('keydown', onKeyDown)
@@ -435,10 +445,8 @@ export function ReaderPage() {
       window.removeEventListener('pagehide', flushOnExit)
       adapter.current?.destroy()
       adapter.current = null
-      flush.current = () => {}
-      saveNow.current = () => Promise.resolve()
     }
-  }, [id, file, beginNavigation])
+  }, [id, file, userId, beginNavigation])
 
   useEffect(() => {
     if (phase !== 'ready' || format !== 'epub') return
@@ -487,14 +495,14 @@ export function ReaderPage() {
   function changeAppearance(next: ReaderAppearance) {
     appearanceRef.current = next
     setAppearance(next)
-    if (user) storeReaderAppearance(user.id, next)
+    storeReaderAppearance(userId, next)
   }
 
   async function changeDirection(value: 'ltr' | 'rtl' | null) {
     setDirectionBusy(true)
     setDirectionError(null)
     try {
-      const state = await setReadingDirection(id, file, value)
+      const state = await setReadingDirection(id, file, value, userId)
       const shared = state.bookDirection === 'rtl' || state.bookDirection === 'ltr' ? state.bookDirection : null
       const series = state.seriesDirection === 'rtl' || state.seriesDirection === 'ltr' ? state.seriesDirection : null
       const override = state.directionOverride === 'rtl' ? 'rtl' : state.directionOverride === 'ltr' ? 'ltr' : null
@@ -513,57 +521,40 @@ export function ReaderPage() {
     }
   }
 
-  async function markFinished() {
-    setCompletionBusy(true)
-    setCompletionError(null)
-    suspendSave.current = true
-    if (timer.current) clearTimeout(timer.current)
-    try {
-      await pendingSave.current
-      await setBookCompletion(id, true)
-      const state = await fetchBrowserPosition(id, file)
-      revision.current = state.position?.revision ?? 0
-      externalRevision.current = state.external?.revision ?? 0
-      lastSaved.current = state.position
-        ? `${state.position.locator}|${state.position.percentage}|${state.position.completed}` : ''
-      conflicted.current = false
-      setNewer(null)
-      awaitUserNavigation.current = false
-      completedRef.current = true
-      setCompleted(true)
-    } catch (caught) {
-      setCompletionError(caught instanceof ApiError ? caught.message : 'Could not mark this book finished.')
-    } finally {
-      suspendSave.current = false
-      flush.current()
-      setCompletionBusy(false)
-    }
+  function saveCurrentLocation() {
+    if (!draft.current || awaitUserNavigation.current || conflicted.current || suspendSave.current) return
+    saves.current?.offer(draft.current)
+    void saves.current?.flush()
   }
 
-  async function restart() {
+  async function changeCompletion(finish: boolean) {
     setCompletionBusy(true)
     setCompletionError(null)
     suspendSave.current = true
-    if (timer.current) clearTimeout(timer.current)
     try {
-      await pendingSave.current
-      await setBookCompletion(id, false)
+      await saves.current?.flush()
+      if (conflicted.current || !sha.current) return
+      await setBookCompletion(id, finish, userId)
       const state = await fetchBrowserPosition(id, file)
+      if (state.sha256 !== sha.current || state.userId !== userId) {
+        throw new Error('Reader session changed')
+      }
+      saves.current?.clear()
+      setUnsynced(false)
       revision.current = state.position?.revision ?? 0
       externalRevision.current = state.external?.revision ?? 0
       lastSaved.current = state.position
         ? `${state.position.locator}|${state.position.percentage}|${state.position.completed}` : ''
-      conflicted.current = false
-      setNewer(null)
-      completedRef.current = false
-      setCompleted(false)
-      if (!beginNavigation()) return
-      await adapter.current?.goToStart()
+      completedRef.current = finish
+      setCompleted(finish)
+      if (!finish && beginNavigation()) await adapter.current?.goToStart()
+      setConfirmRestart(false)
+      setPanel(null)
     } catch (caught) {
-      setCompletionError(caught instanceof ApiError ? caught.message : 'Could not restart this book.')
+      setCompletionError(caught instanceof ApiError ? caught.message : finish ? 'Could not mark this book finished.' : 'Could not restart this book.')
     } finally {
       suspendSave.current = false
-      flush.current()
+      saveCurrentLocation()
       setCompletionBusy(false)
     }
   }
@@ -571,7 +562,7 @@ export function ReaderPage() {
   async function acceptSavedPosition() {
     if (!newer || !adapter.current) return
     suspendSave.current = true
-    if (timer.current) clearTimeout(timer.current)
+    saves.current?.clear()
     awaitUserNavigation.current = format === 'epub'
     revision.current = newer.revision
     completedRef.current = newer.completed
@@ -603,7 +594,28 @@ export function ReaderPage() {
     externalSyncBlocked.current = false
     conflicted.current = false
     setNewer(null)
-    flush.current()
+    saveCurrentLocation()
+  }
+
+  function closePanel() {
+    setConfirmRestart(false)
+    setPanel(null)
+  }
+
+  function turnPage(forward: boolean) {
+    if (!beginNavigation()) return
+    void (forward ? adapter.current?.next() : adapter.current?.prev())
+  }
+
+  function turnButton(side: 'left' | 'right') {
+    const forward = (side === 'right') === (readingDirection === 'ltr')
+    const label = forward ? 'Next' : 'Previous'
+    return <Button variant="ghost" size="sm" className="min-h-[48px]! min-w-[48px] shrink-0 px-[8px]! md:px-4!"
+      disabled={phase !== 'ready' || appearanceBusy || completionBusy} onClick={() => turnPage(forward)} aria-label={`${label} page`}>
+      {side === 'left' && <ChevronLeft size={20} aria-hidden />}
+      <span className="hidden @min-[36rem]/reader:inline">{label}</span>
+      {side === 'right' && <ChevronRight size={20} aria-hidden />}
+    </Button>
   }
 
   function endTouch(event: React.TouchEvent) {
@@ -613,60 +625,66 @@ export function ReaderPage() {
     const dx = event.changedTouches[0].clientX - start.x
     const dy = event.changedTouches[0].clientY - start.y
     if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.4) return
-    const forward = directionRef.current === 'rtl' ? dx > 0 : dx < 0
-    if (!beginNavigation()) return
-    void (forward ? adapter.current?.next() : adapter.current?.prev())
+    turnPage(directionRef.current === 'rtl' ? dx > 0 : dx < 0)
   }
 
   if (!Number.isSafeInteger(id) || id <= 0 || !Number.isSafeInteger(file) || file <= 0) {
-    return <p className="p-6 text-danger">Invalid reading link.</p>
+    return <main className="p-6 text-center"><p className="mb-4 text-danger">Invalid reading link.</p><Link to="/library" className="text-accent underline">Return to library</Link></main>
   }
 
   return (
-    <div ref={readerRoot} data-reader-theme={appearance.theme === 'app' ? undefined : appearance.theme} style={appearance.theme === 'app' ? { colorScheme: resolvedAppTheme === 'ink' ? 'dark' : 'light' } : undefined} className="bokhylle-reader flex h-dvh min-h-0 flex-col overflow-hidden bg-canvas text-ink">
-      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3 sm:px-6">
-        <div className="flex min-w-0 items-center gap-3">
-          <Link to={`/library/${id}`} className="inline-flex min-h-11 items-center gap-2 text-sm text-ink-soft hover:text-ink">
-            <ArrowLeft size={18} /> <span className="sr-only sm:not-sr-only">Book details</span>
+    <div ref={readerRoot} data-reader-theme={appearance.theme === 'app' ? undefined : appearance.theme} style={appearance.theme === 'app' ? { colorScheme: resolvedAppTheme === 'ink' ? 'dark' : 'light' } : undefined} className="bokhylle-reader @container/reader flex h-dvh min-h-0 flex-col overflow-hidden bg-canvas text-ink">
+      <header className="flex shrink-0 items-center justify-between gap-1 border-b border-line px-1 py-1 sm:gap-3 sm:px-6 sm:py-2">
+        <div className="flex min-w-0 items-center gap-1 sm:gap-3">
+          <Link to={`/library/${id}`} className="inline-flex min-h-[48px] min-w-[48px] shrink-0 items-center justify-center gap-2 text-sm text-ink-soft hover:text-ink">
+            <ArrowLeft size={18} aria-hidden /> <span className="sr-only @min-[36rem]/reader:not-sr-only">Book details</span>
           </Link>
-          <span className="h-6 border-l border-line" aria-hidden />
-          <div className="min-w-0">
-            <p className="truncate font-display text-lg leading-tight">{book?.title ?? 'Reading'}</p>
-            <p className="text-xs text-ink-muted">{book?.authors.join(', ') || 'Bokhylle'}</p>
+          <span className="hidden h-6 border-l border-line @min-[36rem]/reader:block" aria-hidden />
+          <div className="min-w-0 @max-[13rem]/reader:sr-only">
+            <h1 className="truncate font-display text-base leading-tight sm:text-lg" title={book?.title}>{book?.title ?? 'Reading'}</h1>
+            <p className="hidden truncate text-xs text-ink-muted sm:block">{book?.authors.join(', ') || 'Bokhylle'}</p>
           </div>
         </div>
-        <div className="flex items-center gap-1" role="group" aria-label="Reader tools">
-          <Button size="sm" variant={panel === 'contents' ? 'secondary' : 'ghost'} onClick={() => {
+        <div className="flex shrink-0 items-center sm:gap-1 [&>button]:min-h-[48px] [&>button]:min-w-[48px] [&>button]:px-[8px]"
+          role="group" aria-label="Reader tools" onClickCapture={(event) => {
+            if (event.target instanceof Element) event.target.closest('button')?.focus()
+            setConfirmRestart(false)
+          }}>
+          <Button size="sm" disabled={phase !== 'ready'} aria-expanded={panel === 'contents'} variant={panel === 'contents' ? 'secondary' : 'ghost'} onClick={() => {
             if (panel === 'contents') setPanel(null)
             else {
               if (format === 'cbz' && location?.type === 'cbz') setComicThumbStart(Math.floor((location.page - 1) / 24) * 24 + 1)
               setPanel('contents')
             }
           }} aria-label={format === 'cbz' ? 'Page thumbnails' : 'Contents'}><BookOpen size={18} /></Button>
-          {format !== 'cbz' && <Button size="sm" variant={panel === 'search' ? 'secondary' : 'ghost'} onClick={() => setPanel(panel === 'search' ? null : 'search')} aria-label="Search book"><Search size={18} /></Button>}
-          <Button size="sm" variant={panel === 'display' ? 'secondary' : 'ghost'} onClick={() => setPanel(panel === 'display' ? null : 'display')} aria-label="Display settings"><Settings2 size={18} /></Button>
+          {format !== 'cbz' && <Button size="sm" disabled={phase !== 'ready'} aria-expanded={panel === 'search'} variant={panel === 'search' ? 'secondary' : 'ghost'} onClick={() => setPanel(panel === 'search' ? null : 'search')} aria-label="Search book"><Search size={18} /></Button>}
+          <Button size="sm" disabled={phase !== 'ready'} aria-expanded={panel === 'display'} variant={panel === 'display' ? 'secondary' : 'ghost'} onClick={() => setPanel(panel === 'display' ? null : 'display')} aria-label="Display settings"><Settings2 size={18} /></Button>
           <Button size="sm" variant="ghost" onClick={() => { if (document.fullscreenElement) void document.exitFullscreen(); else void readerRoot.current?.requestFullscreen() }} aria-label="Toggle fullscreen"><Maximize2 size={18} /></Button>
         </div>
       </header>
 
       {newer && (
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line bg-surface-2 px-4 py-3 text-sm" role="alert">
-          <span>Your position changed in another tab. Choose which position to use.</span>
-          <div className="flex gap-2">
+          <span>Your position changed {newer.external ? 'in KOReader' : 'in another tab'}. Choose which position to use.</span>
+          <div className="flex flex-wrap gap-2">
             <Button size="sm" onClick={() => void acceptSavedPosition()}>Use saved position</Button>
             <Button size="sm" variant="ghost" onClick={keepThisPosition}>Keep this tab</Button>
           </div>
         </div>
       )}
+      {unsynced && <div role="status" className="flex shrink-0 items-center justify-between gap-2 border-b border-line bg-surface-2 px-4 text-sm">
+        <span>Your place hasn’t synced yet.</span>
+        <Button size="sm" variant="ghost" onClick={() => void saves.current?.retry()}>Retry</Button>
+      </div>}
       {syncWarning && <p className="border-b border-line bg-surface-2 px-4 py-2 text-sm text-ink-soft" role="status">{syncWarning}</p>}
 
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         {panel && phase === 'ready' && (
-          <aside className="absolute inset-y-0 left-0 z-20 flex min-h-0 w-[min(22rem,90vw)] flex-col overflow-hidden border-r border-line bg-surface p-5 shadow-lg md:static md:shrink-0 md:shadow-none" aria-label={panel}>
+          <ReaderPanel key={panel} close={closePanel}
+            title={panel === 'display' ? 'Display' : panel === 'search' ? 'Search this book' : format === 'cbz' ? 'Pages' : 'Contents'}>
             {panel === 'contents' && <>
-              <h2 className="mb-4 shrink-0 font-display text-2xl">{format === 'cbz' ? 'Pages' : 'Contents'}</h2>
               {format === 'cbz' && location?.type === 'cbz' ? <>
-                <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain" aria-label="Comic page thumbnails">
+                <div role="group" aria-label="Comic page thumbnails">
                   <div className="grid grid-cols-3 gap-3" dir={readingDirection}>
                     {Array.from({ length: Math.min(24, location.totalPages - comicThumbStart + 1) }, (_, index) => comicThumbStart + index).map((page) =>
                       <button key={page} type="button" className={`rounded border p-1 text-xs ${location.page === page ? 'border-accent text-accent' : 'border-line text-ink-soft'}`} onClick={() => { if (!beginNavigation()) return; void adapter.current?.goTo(String(page)); setPanel(null) }} aria-label={`Go to page ${page}`}>
@@ -680,32 +698,30 @@ export function ReaderPage() {
                   <span>{comicThumbStart}–{Math.min(comicThumbStart + 23, location.totalPages)} of {location.totalPages}</span>
                   <Button size="sm" variant="ghost" disabled={comicThumbStart + 24 > location.totalPages} onClick={() => setComicThumbStart(comicThumbStart + 24)}>Later</Button>
                 </div>
-              </> : <nav className="min-h-0 flex-1 overflow-y-auto overscroll-contain" aria-label="Book contents">
+              </> : <nav aria-label="Book contents">
                 {toc.length ? (
                   <TocList items={toc} open={(href) => { if (!beginNavigation()) return; void adapter.current?.goTo(href); setPanel(null) }} />
                 ) : <p className="text-sm text-ink-muted">This file has no contents list.</p>}
               </nav>}
             </>}
             {panel === 'search' && <>
-              <h2 className="mb-4 shrink-0 font-display text-2xl">Search this book</h2>
               <form onSubmit={(event) => { event.preventDefault(); void search() }} className="flex shrink-0 gap-2">
                 <input value={query} onChange={(event) => setQuery(event.target.value)} aria-label="Search text" className="min-w-0 flex-1 rounded border border-line bg-canvas px-3 py-2 text-sm" />
                 <Button size="sm" type="submit" disabled={searching || !query.trim()}>Find</Button>
               </form>
               {searchError && <p className="mt-3 text-xs text-danger" role="alert">{searchError}</p>}
               <p className="mt-3 shrink-0 text-xs text-ink-muted" role="status">{searchError ? '' : searching ? 'Searching…' : hits.length ? `${hits.length} result${hits.length === 1 ? '' : 's'}${hits.length === 50 ? ' (first 50)' : ''}` : searched ? 'No results found.' : 'Enter words to search.'}</p>
-              <ol className="mt-3 min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain">{hits.map((hit, index) => <li key={`${hit.target}-${index}`}>
+              <ol className="mt-3 space-y-3">{hits.map((hit, index) => <li key={`${hit.target}-${index}`}>
                 <button className="w-full border-l-2 border-line py-1 pl-3 text-left text-sm hover:border-accent" onClick={() => { if (!beginNavigation()) return; void adapter.current?.goTo(hit.target); setPanel(null) }}>
                   <span className="block text-xs font-semibold text-ink-muted">{hit.section}{hit.percentage === null ? '' : ` · about ${Math.round(hit.percentage * 100)}%`}</span>{hit.excerpt}
                 </button>
               </li>)}</ol>
             </>}
             {panel === 'display' && <>
-              <h2 className="mb-4 font-display text-2xl">Display</h2>
               <p className="mb-5 text-xs text-ink-muted">Reading appearance is saved for this profile in this browser.</p>
-              <fieldset>
+              <fieldset className="@container/colors min-w-0">
                 <legend className="text-sm text-ink-soft">{format === 'epub' && epubTypography ? 'Reading colors' : 'Reader surface'}</legend>
-                <div className="mt-3 grid grid-cols-2 gap-2">
+                <div className="mt-3 grid gap-2 @min-[16rem]/colors:grid-cols-2">
                   {readerColors.map((choice) => <button key={choice.value} type="button" aria-pressed={appearance.theme === choice.value} onClick={() => changeAppearance({ ...appearance, theme: choice.value })} className={`flex min-h-11 items-center gap-2 rounded-[3px] border px-3 text-left text-sm ${appearance.theme === choice.value ? 'border-accent bg-surface-2 text-ink' : 'border-line text-ink-soft hover:border-accent'}`}>
                     <span className="h-5 w-5 shrink-0 rounded-full border border-current" style={{ backgroundColor: choice.value === 'app' ? 'var(--c-canvas)' : choice.paper, color: choice.value === 'app' ? 'var(--c-ink)' : choice.ink }} aria-hidden />
                     {choice.label}
@@ -748,43 +764,57 @@ export function ReaderPage() {
               <Button variant="ghost" className="mt-5 w-full justify-start" onClick={() => changeAppearance(format === 'epub' && epubTypography ? { ...DEFAULT_READER_APPEARANCE } : { ...appearance, theme: 'app' })}>{format === 'epub' && epubTypography ? 'Reset reading appearance' : 'Reset reader surface'}</Button>
               <label htmlFor="reader-direction" className="mt-5 block text-sm text-ink-soft">Reading direction</label>
               <select id="reader-direction" value={directionOverride ?? 'default'} disabled={directionBusy || appearanceBusy} onChange={(event) => void changeDirection(event.target.value === 'default' ? null : event.target.value as 'ltr' | 'rtl')} className="mt-2 w-full rounded border border-line bg-canvas px-3 py-2 text-sm">
-                <option value="default">Inherit ({resolveReadingDirection({ profileOverride: null, bookDirection, seriesDirection, embeddedDirection }) === 'rtl' ? 'right to left' : 'left to right'})</option>
+                <option value="default">Automatic</option>
                 <option value="ltr">Left to right</option><option value="rtl">Right to left</option>
               </select>
+              {!directionOverride && <p className="mt-2 text-xs text-ink-muted">
+                {resolveReadingDirection({ profileOverride: null, bookDirection, seriesDirection, embeddedDirection }) === 'rtl' ? 'Right to left' : 'Left to right'}
+              </p>}
               {directionError && <p className="mt-2 text-xs text-danger" role="alert">{directionError}</p>}
               <div className="mt-6 space-y-2 border-t border-line pt-5">
-                <Button variant="ghost" className="w-full justify-start" disabled={completionBusy || appearanceBusy} onClick={() => void restart()}>Start from beginning</Button>
-                <Button variant="ghost" className="w-full justify-start" disabled={completionBusy || appearanceBusy || completed} onClick={() => void markFinished()}>{completed ? <Check size={16} /> : null}{completed ? 'Finished' : 'Mark finished'}</Button>
+                {confirmRestart ? <div className="space-y-2">
+                  <p className="text-sm">Replace your saved place with the beginning of this book?</p>
+                  <div className="flex flex-wrap gap-2">
+                    <Button size="sm" disabled={completionBusy} onClick={() => void changeCompletion(false)}>Restart book</Button>
+                    <Button size="sm" variant="ghost" onClick={() => setConfirmRestart(false)}>Cancel</Button>
+                  </div>
+                </div> : <Button variant="ghost" className="w-full justify-start" disabled={completionBusy || appearanceBusy || !!newer} onClick={() => setConfirmRestart(true)}>Start from beginning</Button>}
+                <Button variant="ghost" className="w-full justify-start" disabled={completionBusy || appearanceBusy || completed || !!newer} onClick={() => void changeCompletion(true)}>{completed ? <Check size={16} /> : null}{completed ? 'Finished' : 'Mark finished'}</Button>
                 {completionError && <p className="text-xs text-danger" role="alert">{completionError}</p>}
               </div>
             </>}
-          </aside>
+          </ReaderPanel>
         )}
 
         <main className="relative min-h-0 min-w-0 flex-1" aria-label={`${format.toUpperCase()} reading area`} aria-describedby="reader-instructions" onTouchStart={(event) => { if (event.touches.length === 1) touchStart.current = { x: event.touches[0].clientX, y: event.touches[0].clientY } }} onTouchEnd={endTouch}>
           <p id="reader-instructions" className="sr-only">Use the Previous and Next buttons, the left and right arrow keys, or swipe sideways to turn pages.</p>
           {phase === 'loading' && <div role="status" className="absolute inset-0 z-10 flex items-center justify-center bg-canvas text-sm text-ink-muted">Opening book…</div>}
-          {phase === 'error' && <div role="alert" className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-4 bg-canvas px-6 text-center">
-            <p className="max-w-md text-sm text-danger">{error}</p>
-            <Link to={`/library/${id}`} className="text-sm text-accent underline">Return to book</Link>
+          {phase === 'error' && <div role="alert" className="absolute inset-0 z-10 flex flex-col items-center gap-4 overflow-y-auto bg-canvas px-6 py-4 text-center">
+            <p className="mt-auto max-w-md text-sm text-danger">{error}</p>
+            <Button variant="secondary" onClick={reopen}>Try opening again</Button>
+            <Link to={`/library/${id}`} className="mb-auto inline-flex min-h-12 items-center text-sm text-accent underline">Return to book</Link>
           </div>}
-          <div ref={mount} className={`mx-auto h-full ${format === 'epub' ? 'max-w-5xl px-2 sm:px-8' : 'w-full p-2'}`} />
+          <div ref={mount} role="region" aria-label={`${format.toUpperCase()} pages`} tabIndex={format === 'epub' ? undefined : 0} className={`mx-auto h-full ${format === 'epub' ? 'max-w-5xl px-2 sm:px-8' : 'w-full p-2'}`} />
         </main>
       </div>
 
-      <footer className="flex shrink-0 items-center justify-between gap-4 border-t border-line px-4 py-2 sm:px-6">
-        {readingDirection === 'rtl'
-          ? <Button variant="ghost" size="sm" disabled={phase !== 'ready' || appearanceBusy} onClick={() => { if (!beginNavigation()) return; void adapter.current?.next() }} aria-label="Next page"><ChevronLeft size={18} />Next</Button>
-          : <Button variant="ghost" size="sm" disabled={phase !== 'ready' || appearanceBusy} onClick={() => { if (!beginNavigation()) return; void adapter.current?.prev() }} aria-label="Previous page"><ChevronLeft size={18} />Previous</Button>}
-        {location && location.type !== 'epub' ? <form key={location.page} className="flex items-center gap-1 text-xs tabular-nums text-ink-muted" onSubmit={(event) => { event.preventDefault(); const input = event.currentTarget.elements.namedItem('page') as HTMLInputElement; if (!beginNavigation()) return; void adapter.current?.goTo(input.value) }}>
+      {location?.atEnd && !completed && phase === 'ready' && !newer && !panel && (
+        <div className="flex shrink-0 items-center justify-center gap-3 border-t border-line px-2 py-1">
+          <Button size="sm" variant="secondary" disabled={completionBusy || appearanceBusy} onClick={() => void changeCompletion(true)}>
+            <Check size={16} aria-hidden /> Mark finished
+          </Button>
+          {completionError && <p role="alert" className="text-xs text-danger">{completionError}</p>}
+        </div>
+      )}
+      <footer className="flex shrink-0 items-center justify-between gap-1 border-t border-line px-1 py-1 sm:gap-4 sm:px-6">
+        {turnButton('left')}
+        {location && location.type !== 'epub' ? <form key={location.page} className="flex min-w-0 flex-wrap items-center justify-center gap-1 text-xs tabular-nums text-ink-muted" onSubmit={(event) => { event.preventDefault(); const input = event.currentTarget.elements.namedItem('page') as HTMLInputElement; if (!beginNavigation()) return; void adapter.current?.goTo(input.value) }}>
           <label htmlFor="reader-page" className="sr-only">Page number</label>
-          <input id="reader-page" name="page" type="number" min="1" max={location.totalPages} defaultValue={location.page} className="w-14 rounded border border-line bg-canvas px-1 py-1 text-center text-ink" />
+          <input id="reader-page" name="page" type="number" required min="1" max={location.totalPages} defaultValue={location.page} className="min-h-[48px] w-16 max-w-full rounded border border-line bg-canvas px-1 py-1 text-center text-base text-ink sm:min-h-9 sm:text-sm" />
           <span>of {location.totalPages} · {Math.round(location.percentage * 100)}%{completed ? ' · Finished' : ''}</span>
           <button type="submit" className="sr-only focus:not-sr-only">Go</button>
         </form> : <span className="text-xs tabular-nums text-ink-muted" aria-live="polite">{location ? `${Math.round(location.percentage * 100)}%` : '—'}{completed ? ' · Finished' : ''}</span>}
-        {readingDirection === 'rtl'
-          ? <Button variant="ghost" size="sm" disabled={phase !== 'ready' || appearanceBusy} onClick={() => { if (!beginNavigation()) return; void adapter.current?.prev() }} aria-label="Previous page">Previous<ChevronRight size={18} /></Button>
-          : <Button variant="ghost" size="sm" disabled={phase !== 'ready' || appearanceBusy} onClick={() => { if (!beginNavigation()) return; void adapter.current?.next() }} aria-label="Next page">Next<ChevronRight size={18} /></Button>}
+        {turnButton('right')}
       </footer>
     </div>
   )

@@ -69,7 +69,7 @@ pub async fn imported(
 
 pub async fn restore(state: &AppState, book_id: i64) -> Result<Option<PathBuf>, AppError> {
     let files: Vec<(String, String, String)> = sqlx::query_as(
-        "SELECT f.path, f.format, f.sha256 FROM book_files f
+        "SELECT f.path, f.format, f.sha256 FROM available_book_files f
          JOIN editions e ON e.id = f.edition_id WHERE e.book_id = ?
          ORDER BY CASE f.format WHEN 'epub' THEN 0 WHEN 'cbz' THEN 1 ELSE 2 END, f.id",
     )

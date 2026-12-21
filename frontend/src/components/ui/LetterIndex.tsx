@@ -1,91 +1,42 @@
 import { useEffect, useState } from 'react'
+import { ChoiceMenu } from './ChoiceMenu'
 
-const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('')
-
-/// A vertical jump bar. Only letters that have results are clickable, the
-/// current letter follows the scroll position, and a click jumps to it.
-export function LetterIndex({
-  active,
-  available,
-  onSelect,
-}: {
+/** Use the catalogue's own initials. A short window or a large alphabet
+ * gets the same choices in a keyboard-accessible menu. */
+export function LetterIndex({ active, available, onSelect, label = 'titles' }: {
   active: string
   available: Set<string>
   onSelect: (letter: string) => void
+  label?: 'titles' | 'authors'
 }) {
-  const [scrollLetter, setScrollLetter] = useState('')
-
+  const values = Array.from(available).filter(Boolean).sort((a, b) => a.localeCompare(b))
+  const [height, setHeight] = useState(() => window.innerHeight)
   useEffect(() => {
-    let frame = 0
-    const update = () => {
-      frame = 0
-      const nodes = Array.from(document.querySelectorAll<HTMLElement>('[data-letter]'))
-      let current = ''
-      for (const node of nodes) {
-        if (node.getBoundingClientRect().top < 160) {
-          current = node.dataset.letter ?? current
-        } else {
-          break
-        }
-      }
-      setScrollLetter(current)
-    }
-    const onScroll = () => {
-      if (!frame) {
-        frame = requestAnimationFrame(update)
-      }
-    }
-    update()
-    window.addEventListener('scroll', onScroll, { passive: true })
-    return () => {
-      window.removeEventListener('scroll', onScroll)
-      if (frame) {
-        cancelAnimationFrame(frame)
-      }
-    }
+    const resize = () => setHeight(window.innerHeight)
+    window.addEventListener('resize', resize)
+    return () => window.removeEventListener('resize', resize)
   }, [])
 
-  const current = scrollLetter || active
-
-  return (
-    <div className="fixed right-2.5 top-1/2 z-30 hidden -translate-y-1/2 flex-col items-center gap-0.5 rounded-full bg-surface/80 px-1.5 py-2.5 shadow-lift ring-1 ring-line/60 backdrop-blur lg:flex">
-      <button
-        type="button"
-        onClick={() => onSelect('')}
-        aria-label="Show all letters"
-        className={`mb-1 h-1.5 w-1.5 rounded-full transition-colors ${
-          active === '' ? 'bg-accent' : 'bg-ink-faint/40 hover:bg-ink-faint'
-        }`}
-      />
-      {LETTERS.map((letter) => {
-        const value = letter.toLowerCase()
-        const enabled = available.has(value)
-        const isCurrent = current === value
-        return (
-          <button
-            key={letter}
-            type="button"
-            disabled={!enabled}
-            aria-label={`Jump to ${letter}`}
-            aria-pressed={active === value}
-            onClick={() => onSelect(value)}
-            onPointerEnter={(event) => {
-              if (event.buttons === 1 && enabled) {
-                onSelect(value)
-              }
-            }}
-            className={`w-4 rounded-full py-px text-center font-sans text-[10px] font-semibold leading-tight transition-all ${
-              isCurrent
-                ? 'scale-110 text-accent'
-                : enabled
-                  ? 'text-ink-muted hover:text-ink'
-                  : 'cursor-default text-ink-faint/30'
-            }`}
-          >
-            {letter}
-          </button>
-        )
-      })}
+  if (!active && !values.length) return null
+  const reset = `All ${label}`
+  const fits = height >= Math.max(840, 240 + (values.length + 1) * 28)
+  return <>
+    <div className={`mt-2 ${fits ? 'lg:hidden' : ''}`}>
+      <ChoiceMenu label="Jump to letter" title="Jump to letter" value={active} onChange={onSelect} active={!!active}
+        choices={[
+          { value: '', label: reset },
+          ...values.map((value) => ({ value, label: value.toUpperCase() })),
+          ...(active && !available.has(active) ? [{ value: active, label: active.toUpperCase() }] : []),
+        ]} />
     </div>
-  )
+    {fits && <div role="group" aria-label="Jump to letter" className="fixed right-1 top-1/2 z-30 hidden w-7 -translate-y-1/2 flex-col items-center rounded-full bg-surface/95 py-2 ring-1 ring-line lg:flex">
+      {['', ...values].map((value) => (
+        <button key={value} type="button" aria-label={value ? `Jump to ${value.toUpperCase()}` : reset}
+          aria-pressed={active === value} onClick={() => onSelect(value)}
+          className="inline-flex size-7 shrink-0 items-center justify-center rounded-full text-xs font-medium text-ink-soft hover:bg-surface-2 aria-pressed:bg-accent aria-pressed:text-accent-ink">
+          {value ? value.toUpperCase() : 'All'}
+        </button>
+      ))}
+    </div>}
+  </>
 }

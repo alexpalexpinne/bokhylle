@@ -7,7 +7,7 @@ export default async function demoEntry(page, { base }) {
   let releaseEntry
   const entries = []
   const householdRequests = []
-  await page.route('**/api/**', async (route) => {
+  await page.context().route('**/api/**', async (route) => {
     const request = route.request()
     const path = new URL(request.url()).pathname
     if (path === '/api/auth/users' || path === '/api/auth/login') householdRequests.push(path)
@@ -24,6 +24,7 @@ export default async function demoEntry(page, { base }) {
         id: entry.profile === 'adult' ? 101 : 102, username: `demo-${entry.profile}`,
         displayName: entry.profile === 'adult' ? 'Adult reader' : 'Child reader',
         role: 'user', profileType: entry.profile, preferredLanguages: ['en'],
+        avatarPreset: entry.profile === 'adult' ? 'owl' : 'fox',
       }
       return route.fulfill({ json: { user } })
     }
@@ -52,6 +53,12 @@ export default async function demoEntry(page, { base }) {
       const adult = profiles.getByRole('button', { name: 'Adult reader', exact: true })
       const child = profiles.getByRole('button', { name: 'Child reader', exact: true })
       expect(await profiles.getByRole('button').count() === 2, 'demo shows the two clearly labelled reader profiles')
+      for (const [button, mark] of [[adult, 'owl'], [child, 'fox']]) {
+        const image = button.locator(`img[src="/profile-marks/${mark}.svg"]`)
+        await image.waitFor()
+        await image.evaluate((node) => node.decode())
+        expect(await image.evaluate((node) => node.naturalWidth > 0), 'demo profile marks must load from the bundled assets')
+      }
       const adultBox = await adult.boundingBox()
       const childBox = await child.boundingBox()
       expect(Math.abs(adultBox.y - childBox.y) < 2, 'both demo profiles fit on one row')
@@ -70,11 +77,16 @@ export default async function demoEntry(page, { base }) {
       releaseEntry()
       await page.waitForURL(`${base}/`)
       await page.getByRole('link', { name: 'Home', exact: true }).first().waitFor()
+      await page.getByRole('button', { name: 'Account menu' }).locator(`img[src="/profile-marks/${profile === 'adult' ? 'owl' : 'fox'}.svg"]`).waitFor()
       await page.reload({ waitUntil: 'networkidle' })
       expect(new URL(page.url()).pathname === '/', 'returning demo visitors keep their current reader session')
     }
   }
 
+  const previous = await page.context().newPage()
+  const previousUrl = `${base}/library?scope=household&q=Old+search`
+  await previous.goto(previousUrl, { waitUntil: 'networkidle' })
+  await previous.getByRole('heading', { name: 'Household library', exact: true }).waitFor()
   user = null
   entryStatus = 429
   await page.goto(`${base}/login`, { waitUntil: 'networkidle' })
@@ -86,6 +98,7 @@ export default async function demoEntry(page, { base }) {
   await page.getByRole('alert').filter({ hasText: 'Please wait before entering the demo again.' }).waitFor()
   expect(await adult.isEnabled() && await child.isEnabled(), 'failed entry restores both profile choices for retry')
   await check(page, 'demo entry error')
+  expect(previous.url() === previousUrl, 'failed entry does not disrupt the other tab')
   entryStatus = 200
   await child.click()
   await page.getByRole('status').filter({ hasText: 'Opening your shelf…' }).waitFor()
@@ -93,6 +106,10 @@ export default async function demoEntry(page, { base }) {
   await page.waitForURL(`${base}/`)
   expect(user.profileType === 'child', 'retry can choose a different reader profile')
   await page.getByText('Your shelf is empty', { exact: true }).waitFor()
+  await previous.waitForURL(`${base}/`)
+  await previous.getByText('Your shelf is empty', { exact: true }).waitFor()
+  expect(await previous.getByRole('heading', { name: 'Household library' }).count() === 0, 'a new profile must clear the previous tab’s shelf and query')
+  await previous.close()
   await check(page, 'demo child Home after entry')
   expect(householdRequests.length === 0, 'demo entry never lists household accounts or uses household credentials')
 }

@@ -1,10 +1,15 @@
+import { lazy, Suspense, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useAuth } from '../auth/useAuth'
 import { PageHeader } from '../components/ui/PageHeader'
+import { LoadingState } from '../components/ui/LoadingState'
+
+const HouseholdBookcase = lazy(() => import('../components/HouseholdBookcase').then((module) => ({ default: module.HouseholdBookcase })))
 
 export function Help() {
   const { user } = useAuth()
   const child = user?.profileType === 'child'
+  const [sharingGuideOpen, setSharingGuideOpen] = useState(false)
 
   const topics = child
     ? [
@@ -26,12 +31,19 @@ export function Help() {
   return (
     <section>
       <PageHeader eyebrow="Help" title="Using Bokhylle" description="A short guide to the everyday tasks in your library." />
-      <div className="mt-8 grid gap-4 md:grid-cols-2">
+      {!child && <details className="mt-8 border-y border-line" onToggle={(event) => setSharingGuideOpen(event.currentTarget.open)}>
+        <summary className="flex min-h-12 cursor-pointer items-center gap-3 py-3 text-sm font-medium text-accent"><span aria-hidden>{sharingGuideOpen ? '−' : '+'}</span>Explore household sharing and personal shelves</summary>
+        {sharingGuideOpen && <div className="pb-6 pt-3">
+          <h2 className="sr-only">Household sharing</h2>
+          <Suspense fallback={<LoadingState label="Opening sharing guide…" className="min-h-80" />}><HouseholdBookcase /></Suspense>
+        </div>}
+      </details>}
+      <div className="mt-10 grid gap-x-12 gap-y-10 md:grid-cols-2">
         {topics.map((topic) => (
-          <article key={topic.title} className="rounded-panel bg-surface p-6">
+          <article key={topic.title} className="border-t border-line pt-5">
             <h2 className="font-display text-title text-ink">{topic.title}</h2>
-            <p className="mt-3 text-sm leading-relaxed text-ink-muted">{topic.body}</p>
-            <Link to={topic.to} className="mt-5 inline-block text-sm font-medium text-accent hover:text-accent-strong">
+            <p className="mt-3 max-w-prose text-sm leading-relaxed text-ink-muted">{topic.body}</p>
+            <Link to={topic.to} className="mt-4 inline-flex min-h-11 items-center text-sm font-medium text-accent hover:text-accent-strong">
               {topic.action} →
             </Link>
           </article>

@@ -1,3 +1,4 @@
+import { AuthorDetailSkeleton } from '../components/ContentSkeletons'
 import { useEffect, useState } from 'react'
 import { ArrowLeft } from 'lucide-react'
 import { Link, useLocation, useParams } from 'react-router-dom'
@@ -36,7 +37,8 @@ export function AuthorDetail({ authorId }: { authorId: string }) {
       : /^\/library\/\d+/.test(returnTo)
         ? 'book'
         : 'library'
-  const { user } = useAuth()
+  const { user, demo } = useAuth()
+  const localOnly = demo || user?.profileType === 'child'
   const [allLanguages, setAllLanguages] = useState(false)
   const [author, setAuthor] = useState<AuthorDetailData | null>(null)
   const [profile, setProfile] = useState<AuthorProfile | null>(null)
@@ -69,13 +71,13 @@ export function AuthorDetail({ authorId }: { authorId: string }) {
         }
       })
 
-    fetchAuthorProfile(id)
+    if (!localOnly) fetchAuthorProfile(id)
       .then((data) => {
         if (!cancelled) setProfile(data)
       })
       .catch((caught: unknown) => console.warn('author.profile_failed', caught))
 
-    fetchAuthorCatalogue(id, 1, 'newest')
+    if (!localOnly) fetchAuthorCatalogue(id, 1, 'newest')
       .then((data) => {
         if (!cancelled) {
           setCatalogue(data.items)
@@ -99,7 +101,7 @@ export function AuthorDetail({ authorId }: { authorId: string }) {
         }
       })
       .catch((caught: unknown) => console.warn('author.follow_state_failed', caught))
-    fetchTargets()
+    if (!localOnly && user?.canAcquire !== false) fetchTargets()
       .then((items) => {
         if (!cancelled) {
           setTargets(items)
@@ -110,7 +112,7 @@ export function AuthorDetail({ authorId }: { authorId: string }) {
     return () => {
       cancelled = true
     }
-  }, [id])
+  }, [id, localOnly, user?.canAcquire])
 
   if (error) {
     return (
@@ -150,7 +152,7 @@ export function AuthorDetail({ authorId }: { authorId: string }) {
   }
 
   if (!author) {
-    return <p role="status" className="text-sm text-ink-muted">Loading author…</p>
+    return <AuthorDetailSkeleton />
   }
 
   // The reader's preferred languages are the browsing lens here, exactly like
@@ -220,7 +222,7 @@ export function AuthorDetail({ authorId }: { authorId: string }) {
           </a>
         </section>
       )}
-      {following && (
+      {following && !localOnly && user?.canAcquire !== false && (
         <div className="mt-4 max-w-md rounded-panel bg-surface p-4">
           <label className="flex items-start gap-2.5">
             <input
@@ -314,9 +316,9 @@ export function AuthorDetail({ authorId }: { authorId: string }) {
           </p>
         )}
       </div>
-      {cataloguePending && <p role="status" className="mt-8 text-sm text-ink-muted">Looking for more books by this author…</p>}
-      {catalogueError && <p role="status" className="mt-8 text-sm text-ink-muted">More books could not be loaded right now.</p>}
-      {catalogue.length > 0 && (
+      {!localOnly && cataloguePending && <p role="status" className="mt-8 text-sm text-ink-muted">Looking for more books by this author…</p>}
+      {!localOnly && catalogueError && <p role="status" className="mt-8 text-sm text-ink-muted">More books could not be loaded right now.</p>}
+      {!localOnly && catalogue.length > 0 && (
         <div className="mt-10">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <p className="font-sans text-[11px] uppercase tracking-[0.18em] text-ink-faint">

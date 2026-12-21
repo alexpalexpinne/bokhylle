@@ -100,6 +100,7 @@ export default async function mobileChild(page, { base }) {
           percentage: 0.42,
           updatedAt: 1,
           source: 'koreader',
+          resumeFileId: null,
           browserFileId: null,
           browserPercentage: null,
           epubFileId: FILE_ID,
@@ -150,7 +151,9 @@ export default async function mobileChild(page, { base }) {
   )
   expect(await page.getByRole('progressbar', { name: 'KOReader reading progress' }).getAttribute('aria-valuenow') === '42',
     'KOReader progress must have an accessible value')
-  expect(/Starts here at beginning/.test(homeText), 'KOReader progress must not imply a browser resume position')
+  expect(/No matching browser position/.test(homeText), 'KOReader progress must not imply a browser resume position')
+  const currentBook = page.getByRole('region', { name: 'Continue reading', exact: true }).getByRole('link')
+  expect(await currentBook.getAttribute('href') === `/library/${BOOK_ID}`, 'unmatched KOReader progress opens book details instead of guessing a page')
   const overflow = await page.evaluate(
     () => document.documentElement.scrollWidth - window.innerWidth,
   )

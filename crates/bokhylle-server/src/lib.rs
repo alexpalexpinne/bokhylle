@@ -78,7 +78,22 @@ pub struct AppState {
     pub server: Arc<server::ServerRuntime>,
 }
 
-pub fn app(state: AppState) -> Router {
+pub fn app(mut state: AppState) -> Router {
+    // Keep demo HTTP requests on the prepared catalogue, including optional
+    // artwork, author lookups, and direct requests without localOnly.
+    if state.demo.is_some() {
+        let disabled: Arc<dyn MetadataProvider> =
+            Arc::new(bokhylle_metadata::disabled::DisabledProvider);
+        state.metadata = disabled.clone();
+        state.metadata_fallback = None;
+        state.ratings = disabled.clone();
+        state.registry = Arc::new(metadata_registry::MetadataRegistry::new(
+            disabled.clone(),
+            None,
+            disabled,
+        ));
+        state.providers = None;
+    }
     let web_root = state.paths.web_root.clone();
 
     let mut router = routes::registry::router().merge(mcp::router(state.clone()));

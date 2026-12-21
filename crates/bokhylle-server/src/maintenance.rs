@@ -162,7 +162,7 @@ pub async fn run_metadata(state: &AppState, force: bool) -> Result<(), AppError>
                 b.cover_path
          FROM books b
          WHERE EXISTS (
-               SELECT 1 FROM book_files f
+               SELECT 1 FROM available_book_files f
                JOIN editions e ON e.id = f.edition_id
                WHERE e.book_id = b.id
            )
@@ -803,7 +803,7 @@ async fn repair_title_like_authors(state: &AppState) {
         "SELECT b.id, b.title, f.path, f.format
          FROM books b
          JOIN editions e ON e.book_id = b.id
-         JOIN book_files f ON f.edition_id = e.id
+         JOIN available_book_files f ON f.edition_id = e.id
          ORDER BY b.id, f.id",
     )
     .fetch_all(&state.db)

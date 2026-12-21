@@ -1,18 +1,25 @@
 import { notifySessionExpired } from '../auth/session'
 import { ApiError, apiRoute } from './client'
-import { withHomeInvalidation } from '../lib/homeSnapshot'
+import { homeSnapshotGeneration, notifyProgressChanged } from '../lib/homeSnapshot'
 import type { components } from './generated'
 
 export type BrowserPositionState = components['schemas']['BrowserPositionState']
 export type BrowserPosition = components['schemas']['BrowserPosition']
 export type BookCompletionState = components['schemas']['BookCompletionState']
 
-export function setBookCompletion(bookId: number, completed: boolean) {
-  return withHomeInvalidation(apiRoute(
+export function fetchBookCompletion(bookId: number) {
+  return apiRoute('/api/books/{book_id}/completion', `/api/books/${bookId}/completion`)
+}
+
+export async function setBookCompletion(bookId: number, completed: boolean, expectedUserId?: number) {
+  const session = homeSnapshotGeneration()
+  const result = await apiRoute(
     '/api/books/{book_id}/completion',
     `/api/books/${bookId}/completion`,
-    { method: 'PUT', json: { completed } },
-  ))
+    { method: 'PUT', json: { completed, expectedUserId } },
+  )
+  if (session === homeSnapshotGeneration()) notifyProgressChanged()
+  return result
 }
 
 export function positionUrl(bookId: number, fileId: number): `/api/books/${number}/files/${number}/position` {
@@ -49,15 +56,15 @@ export function saveBrowserPosition(
   return apiRoute(
     '/api/books/{book_id}/files/{file_id}/position',
     positionUrl(bookId, fileId),
-    { method: 'PUT', json: update },
+    { method: 'PUT', json: update, keepalive: true, signal: AbortSignal.timeout(15_000) },
   )
 }
 
-export function setReadingDirection(bookId: number, fileId: number, direction: 'ltr' | 'rtl' | null) {
+export function setReadingDirection(bookId: number, fileId: number, direction: 'ltr' | 'rtl' | null, expectedUserId?: number) {
   return apiRoute(
     '/api/books/{book_id}/files/{file_id}/direction',
     `/api/books/${bookId}/files/${fileId}/direction`,
-    { method: 'PUT', json: { direction } },
+    { method: 'PUT', json: { direction, expectedUserId } },
   )
 }
 

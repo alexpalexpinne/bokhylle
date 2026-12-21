@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { ArrowRight } from 'lucide-react'
+import { FirstBook } from '../components/FirstBook'
 import { EmptyState } from '../components/ui/EmptyState'
 import { fetchOnboarding } from '../api/profile'
 import { ApiError } from '../api/client'
@@ -25,44 +26,57 @@ import { BookCover } from '../components/BookCover'
 import { BookRail } from '../components/BookRail'
 import { ButtonLink } from '../components/ui/Button'
 import { useAuth } from '../auth/useAuth'
+import { useReadingShelves } from './useReadingShelves'
 import { type HomeSection, useHomeSnapshot } from './useHomeSnapshot'
 
+function resumeUrl(item: ContinueReadingItem) {
+  const file = item.resumeFileId ?? item.browserFileId
+  return file ? `/read/${item.book.id}/${file}` : `/library/${item.book.id}`
+}
+
 function ReadingStatus({ item }: { item: ContinueReadingItem }) {
-  const browserPosition = item.browserFileId != null && item.browserPercentage != null
-  const reader = browserPosition ? 'Bokhylle' : 'KOReader'
-  // The card opens Bokhylle when an EPUB is available. Show the position it
-  // will actually resume, rather than the most recent device's position.
-  const percentage = Math.min(1, Math.max(0, browserPosition ? item.browserPercentage! : item.percentage))
+  const useBrowser = item.browserFileId != null && item.browserPercentage != null &&
+    (item.source !== 'koreader' || item.resumeFileId == null)
+  const reader = useBrowser ? 'Bokhylle' : 'KOReader'
+  const percentage = Math.min(1, Math.max(0, useBrowser ? item.browserPercentage! : item.percentage))
   const rounded = Math.round(percentage * 100)
-  const canOpenHere = item.browserFileId != null || item.epubFileId != null
-  const differentKoReaderPosition = browserPosition && item.source === 'koreader' &&
-    Math.round(item.percentage * 100) !== rounded
+  const differentPosition = item.browserPercentage != null && item.source === 'koreader' &&
+    Math.round(item.percentage * 100) !== Math.round(item.browserPercentage * 100)
 
   return (
     <span className="block">
-      <span className="flex items-baseline justify-between gap-1 text-[11px] tabular-nums">
-        {(!browserPosition || differentKoReaderPosition) && <span>{reader}</span>}
+      <span className="flex flex-wrap items-baseline justify-between gap-1 text-xs tabular-nums">
+        <span>{reader}</span>
         <span className="ml-auto">{rounded}%</span>
       </span>
-      <span
-        className="mt-1 block h-1 overflow-hidden rounded-full bg-line"
-        role="progressbar"
-        aria-label={`${reader} reading progress`}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={rounded}
-      >
+      <span className="mt-1.5 block h-1 overflow-hidden bg-line" role="progressbar"
+        aria-label={`${reader} reading progress`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={rounded}>
         <span className="block h-full bg-accent" style={{ width: `${percentage * 100}%` }} />
       </span>
-      {differentKoReaderPosition && (
-        <span className="mt-1 block text-[11px] tabular-nums text-ink-muted">
-          KOReader last · {Math.round(item.percentage * 100)}%
-        </span>
-      )}
-      {!browserPosition && canOpenHere && (
-        <span className="mt-1 block text-[11px] text-ink-muted">Starts here at beginning</span>
+      {differentPosition && <span className="mt-1 block text-xs tabular-nums text-ink-muted">
+        {useBrowser ? `KOReader · ${Math.round(item.percentage * 100)}%` : `Bokhylle · ${Math.round(item.browserPercentage! * 100)}%`}
+      </span>}
+      {!item.resumeFileId && !item.browserFileId && (
+        <span className="mt-1 block text-xs text-ink-muted">No matching browser position. Open details to choose a file.</span>
       )}
     </span>
+  )
+}
+
+function CurrentBook({ item }: { item: ContinueReadingItem }) {
+  return (
+    <section aria-labelledby="current-book" className="@container/current border-b border-line pb-4 sm:pb-5">
+      <Link to={resumeUrl(item)} className="group grid grid-cols-[52px_minmax(0,1fr)_auto] items-center gap-x-[16px] gap-y-2 @max-[11rem]/current:grid-cols-1 @min-[36rem]/current:grid-cols-[4rem_minmax(0,1fr)_minmax(10rem,22%)_auto] @min-[36rem]/current:gap-x-6">
+        <BookCover src={coverUrl(item.book.id)} sizes="72px" loading="eager" className="row-span-2 aspect-[2/3] w-full self-start rounded-[2px] shadow-sm @max-[11rem]/current:hidden @min-[36rem]/current:row-span-1" />
+        <div className="min-w-0">
+          <h2 id="current-book" className="text-[0.6875rem] font-medium uppercase tracking-[0.16em] text-accent">Continue reading</h2>
+          <p className="mt-1 line-clamp-2 break-words font-display text-xl leading-tight text-ink group-hover:text-accent @min-[36rem]/current:text-2xl">{item.book.title}</p>
+          <p className="truncate text-xs text-ink-muted sm:text-sm">{item.book.authors.join(', ')}</p>
+        </div>
+        <span className="col-start-2 text-ink-soft @max-[11rem]/current:col-start-1 @min-[36rem]/current:col-start-3"><ReadingStatus item={item} /></span>
+        <ArrowRight className="col-start-3 row-start-1 row-end-3 text-accent @max-[14rem]/current:hidden @min-[36rem]/current:col-start-4 @min-[36rem]/current:row-end-2" size={20} aria-hidden />
+      </Link>
+    </section>
   )
 }
 
@@ -94,6 +108,7 @@ function HomePage({ cacheKey, fromOnboarding, preferredLanguages }: {
   const isChild = user?.profileType === 'child'
   const [suggestionNotice, setSuggestionNotice] = useState<RecommendationNotice | null>(null)
   const [hiddenNotice, setHiddenNotice] = useState<{ subject: string; title: string } | null>(null)
+  const progress = useReadingShelves()
   const { view, setView, pending, refreshPending, error, setError, store, visible, retry } =
     useHomeSnapshot({ cacheKey, isChild, canDiscover: !!user?.canDiscover })
 
@@ -137,14 +152,15 @@ function HomePage({ cacheKey, fromOnboarding, preferredLanguages }: {
     setHiddenNotice((current) => current?.subject === hiddenNotice.subject ? null : current)
   }
 
-  const spotlight = view.spotlight
-  const recommendations = view.recommendations
   const updates = view.updates
   // Spotlight features one book at a time. Its candidates still belong on
   // their shelves, especially when a small shelf fits entirely in Spotlight.
   const recent = view.recent
   // The endpoint merges browser and KOReader activity; never manufacture progress.
-  const continueReading = view.continueReading.filter((item) => Number.isFinite(item.percentage) && item.percentage > 0 && item.percentage < 0.995)
+  const continueReading = progress.reading.filter((item) => Number.isFinite(item.percentage) && item.percentage > 0 && item.percentage < 0.995)
+  const currentBook = continueReading[0]
+  const spotlight = view.spotlight.filter((item) => !currentBook || item.bookId !== currentBook.book.id)
+  const recommendations = view.recommendations.filter((item) => !currentBook || item.bookId !== currentBook.book.id)
   const highlights = view.highlights
   const authors = view.authors
   const shelves = view.shelves
@@ -153,7 +169,7 @@ function HomePage({ cacheKey, fromOnboarding, preferredLanguages }: {
   // A shelf can be empty while the household, follows, or the wizard's
   // taste signals still have something useful to show.
   const hasContent =
-    view.series.length > 0 ||
+    progress.series.length > 0 ||
     recent.length > 0 ||
     continueReading.length > 0 ||
     highlights.length > 0 ||
@@ -163,7 +179,7 @@ function HomePage({ cacheKey, fromOnboarding, preferredLanguages }: {
     shelves.length > 0 ||
     authors.length > 0 ||
     (updates?.discoveries.length ?? 0) > 0
-  const loading = Object.values(pending).some(Boolean) || (!hasContent && refreshPending)
+  const loading = progress.pending || Object.values(pending).some(Boolean) || (!hasContent && refreshPending)
 
   const hiddenSubjectNotice = hiddenNotice && (
     <ActionNotice key={hiddenNotice.subject} message={`Hidden “${hiddenNotice.title}” for you.`} onUndo={undoHide} onDismiss={() => setHiddenNotice((current) => current?.subject === hiddenNotice.subject ? null : current)} />
@@ -177,7 +193,14 @@ function HomePage({ cacheKey, fromOnboarding, preferredLanguages }: {
   const feedbackNotice = suggestionNotice && <RecommendationFeedbackNotice notice={suggestionNotice} onDismiss={() => setSuggestionNotice((current) => current?.undoToken === suggestionNotice.undoToken ? null : current)} />
 
   if (!hasContent && !loading) {
+    if (progress.error) return <RetryNotice message={progress.error} onRetry={progress.retry} />
+    if (!isChild && !view.loadedSections.includes('householdBooks')) {
+      return <RetryNotice message="We couldn’t check the library." onRetry={retry} />
+    }
     const householdHasBooks = !isChild && householdBooks > 0
+    if (!isChild && !householdHasBooks && user?.role === 'admin') {
+      return <><h1 className="sr-only">Your library</h1><FirstBook /></>
+    }
     return (
       <>
         <h1 className="sr-only">Your library</h1>
@@ -199,7 +222,7 @@ function HomePage({ cacheKey, fromOnboarding, preferredLanguages }: {
                 ? `The household library has ${householdBooks} ${
                     householdBooks === 1 ? 'book' : 'books'
                   }. Choose books for your shelf, or choose reading interests for personal suggestions.`
-                : 'Find a book and Bokhylle will fetch it for you, file it neatly, and send it to your reader when you are ready.'
+                : user?.canAcquire ? 'Discover books or ask an administrator to add files to the household library.' : 'Ask an administrator to add a book to the library.'
           }
           action={
             isChild ? user?.canDiscover ? (
@@ -211,19 +234,16 @@ function HomePage({ cacheKey, fromOnboarding, preferredLanguages }: {
               <ButtonLink to="/requests" variant="primary" size="md">Search and ask<ArrowRight size={16} /></ButtonLink>
             ) : undefined : householdHasBooks ? (
               <div className="flex flex-wrap items-center justify-center gap-3">
-                <ButtonLink to="/welcome" variant="primary" size="md">
-                  Choose reading interests
-                </ButtonLink>
-                <ButtonLink to="/library?scope=household" variant="secondary" size="md">
+                <ButtonLink to="/library?scope=household" variant="primary" size="md">
                   Browse household library
                 </ButtonLink>
+                <ButtonLink to="/welcome" variant="secondary" size="md">
+                  Choose reading interests
+                </ButtonLink>
               </div>
-            ) : (
-              <ButtonLink to="/discover" variant="primary" size="md">
-                Discover books
-                <ArrowRight size={16} />
-              </ButtonLink>
-            )
+            ) : user?.canRequest ? <ButtonLink to="/requests" variant="primary">Request a book</ButtonLink>
+              : user?.canAcquire ? <ButtonLink to="/discover" variant="primary">Discover books<ArrowRight size={16} /></ButtonLink>
+                : undefined
           }
         />
         {error && <RetryNotice className="mt-4" message={error} onRetry={retry} busy={loading} />}
@@ -239,6 +259,8 @@ function HomePage({ cacheKey, fromOnboarding, preferredLanguages }: {
       <h1 className="sr-only">Your library</h1>
       {error && <RetryNotice message={error} onRetry={retry} busy={loading} />}
 
+      {progress.error && <RetryNotice message={progress.error} onRetry={progress.retry} />}
+      {currentBook && <CurrentBook item={currentBook} />}
       {visible('spotlight') && spotlight.length > 0 ? (
         <Spotlight items={spotlight} preferredLanguages={preferredLanguages} />
       ) : pending.spotlight || (!hasContent && refreshPending) ? <SpotlightSkeleton /> : null}
@@ -300,32 +322,18 @@ function HomePage({ cacheKey, fromOnboarding, preferredLanguages }: {
         </section>
       )}
 
-      {pending.continueReading && <HomeSectionSkeleton section="continueReading" />}
-      {visible('continueReading') && continueReading.length > 0 && (
+      {continueReading.length > 1 && (
         <section className="home-shelf-section">
           <div className="home-shelf-heading">
-            <SectionMark
-              rule={false}
-              title="Continue reading"
-              action={
-                <Link
-                  to="/library"
-                  className="text-xs font-medium text-accent transition-colors hover:text-accent-strong"
-                >
-                  See all
-                </Link>
-              }
-            />
+            <SectionMark rule={false} title="Also in progress" />
           </div>
           <ShelfRail label="Continue reading books">
-            {continueReading.map((item) => (
+            {continueReading.slice(1).map((item) => (
               <BookCard
                 key={item.book.id}
                 book={item.book}
                 appearance="shelf"
-                to={item.browserFileId || item.epubFileId
-                  ? `/read/${item.book.id}/${item.browserFileId ?? item.epubFileId}`
-                  : `/library/${item.book.id}`}
+                to={resumeUrl(item)}
                 status={<ReadingStatus item={item} />}
               />
             ))}
@@ -333,11 +341,11 @@ function HomePage({ cacheKey, fromOnboarding, preferredLanguages }: {
         </section>
       )}
 
-      {pending.series && <HomeSectionSkeleton section="series" />}
-      {visible('series') && view.series.length > 0 && <section className="home-shelf-section">
+      {progress.seriesPending && <HomeSectionSkeleton section="series" />}
+      {progress.series.length > 0 && <section className="home-shelf-section">
         <div className="home-shelf-heading"><SectionMark rule={false} title="Continue a series" /></div>
         <ShelfRail label="Continue a series books">
-          {view.series.map((item) => <div className="shelf-book group" key={item.seriesId ?? item.seriesName}>
+          {progress.series.map((item) => <div className="shelf-book group" key={item.seriesId ?? item.seriesName}>
             {item.book ? <Link className="block" to={`/library/${item.book.id}`}><ShelfBook title={item.book.title} authors={item.book.authors}
               cover={item.book.hasCover ? coverUrl(item.book.id) : null}
               context={`${item.seriesName} · ${item.readable ? 'Next to read' : 'Get the next book'}`} /></Link> : <Link className="block" to={`/discover?q=${encodeURIComponent(`${item.seriesName} ${item.missingVolume}`)}&type=any`}>
@@ -471,11 +479,11 @@ function HomePage({ cacheKey, fromOnboarding, preferredLanguages }: {
   )
 }
 
-function HomeSectionSkeleton({ section }: { section: HomeSection }) {
+function HomeSectionSkeleton({ section }: { section: HomeSection | 'series' }) {
   if (section === 'authors' || section === 'shelves') {
     return (
       <section aria-hidden>
-        <div className="h-7 w-44 animate-pulse rounded bg-surface-2" />
+        <div className="h-7 w-44 max-w-full animate-pulse rounded bg-surface-2" />
         <div className={section === 'authors'
           ? 'rail-scroll mt-7 flex gap-6 overflow-hidden'
           : 'mt-7 grid gap-8 sm:grid-cols-2 lg:grid-cols-4'}>
@@ -485,8 +493,8 @@ function HomeSectionSkeleton({ section }: { section: HomeSection }) {
               : 'animate-pulse'}>
               <div className={section === 'authors'
                 ? 'h-14 w-14 rounded-full bg-surface-2'
-                : 'h-24 w-28 rounded-[3px] bg-surface-2'} />
-              <div className="mt-4 h-4 w-24 rounded bg-surface-2" />
+                : 'h-24 w-28 max-w-full rounded-[3px] bg-surface-2'} />
+              <div className="mt-4 h-4 w-24 max-w-full rounded bg-surface-2" />
               <div className="mt-2 h-3 w-16 rounded bg-surface-2" />
             </div>
           ))}
@@ -495,8 +503,8 @@ function HomeSectionSkeleton({ section }: { section: HomeSection }) {
     )
   }
   return (
-    <section aria-hidden className={section === 'updates' || section === 'continueReading' ? 'home-shelf-section' : undefined}>
-      <div className="home-shelf-heading"><div className="h-7 w-44 animate-pulse rounded bg-surface-2" /></div>
+    <section aria-hidden className={section === 'updates' ? 'home-shelf-section' : undefined}>
+      <div className="home-shelf-heading"><div className="h-7 w-44 max-w-full animate-pulse rounded bg-surface-2" /></div>
       <ShelfRail label="Loading books" loading>
         {Array.from({ length: 6 }, (_, index) => <ShelfBookSkeleton key={index} />)}
       </ShelfRail>

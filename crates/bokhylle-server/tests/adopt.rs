@@ -116,6 +116,16 @@ async fn imports_untracked_downloads_and_skips_tracked_or_tagged() {
     .await
     .unwrap();
 
+    // A later run must leave unrelated files in the staging area untouched.
+    let work = test_app
+        .state
+        .paths
+        .config_dir
+        .join("staging/import-downloads");
+    let previous = work.join("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    std::fs::create_dir_all(&previous).unwrap();
+    let marker = previous.join("previous-import");
+    std::fs::write(&marker, b"previous").unwrap();
     let mut still_downloading = torrent(
         "dddddddddddddddddddddddddddddddddddddddd",
         "Still Downloading",
@@ -151,6 +161,8 @@ async fn imports_untracked_downloads_and_skips_tracked_or_tagged() {
     assert_eq!(status.imported - baseline.imported, 1);
     assert_eq!(status.already - baseline.already, 0);
     assert_eq!(status.skipped - baseline.skipped, 3);
+    assert_eq!(std::fs::read(&marker).unwrap(), b"previous");
+    assert_eq!(std::fs::read_dir(&work).unwrap().count(), 1);
     assert_eq!(status.failed - baseline.failed, 0);
 
     let placed = find_epubs(library_dir.path());

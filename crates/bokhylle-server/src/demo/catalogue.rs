@@ -64,7 +64,7 @@ pub(super) async fn seed(pool: &SqlitePool) -> Result<(), AppError> {
     for (title, names) in SUBJECTS {
         let book: Option<i64> = sqlx::query_scalar(
             "SELECT b.id FROM books b WHERE b.title = ?
-             AND EXISTS (SELECT 1 FROM editions e JOIN book_files f ON f.edition_id = e.id
+             AND EXISTS (SELECT 1 FROM editions e JOIN available_book_files f ON f.edition_id = e.id
                          WHERE e.book_id = b.id) LIMIT 1",
         )
         .bind(title)
@@ -100,7 +100,7 @@ pub(super) async fn seed(pool: &SqlitePool) -> Result<(), AppError> {
          FROM books b JOIN book_authors ba ON ba.book_id = b.id
          JOIN authors a ON a.id = ba.author_id
          WHERE a.normalized_name IN ('charles dickens', 'jane austen')
-           AND EXISTS (SELECT 1 FROM editions e JOIN book_files f ON f.edition_id = e.id
+           AND EXISTS (SELECT 1 FROM editions e JOIN available_book_files f ON f.edition_id = e.id
                        WHERE e.book_id = b.id)
          ON CONFLICT(author_id, provider, provider_key) DO UPDATE SET
              languages = excluded.languages, subjects = excluded.subjects",
@@ -117,7 +117,7 @@ pub(super) async fn seed_profile(pool: &SqlitePool, user_id: i64) -> Result<(), 
         "INSERT INTO user_books (user_id, book_id, source, on_shelf, preference)
          SELECT ?, b.id, 'demo', 0, 'liked' FROM books b
          WHERE b.title IN ('Dracula', 'The Picture of Dorian Gray')
-           AND EXISTS (SELECT 1 FROM editions e JOIN book_files f ON f.edition_id = e.id
+           AND EXISTS (SELECT 1 FROM editions e JOIN available_book_files f ON f.edition_id = e.id
                        WHERE e.book_id = b.id)
          ON CONFLICT(user_id, book_id) DO UPDATE SET preference = excluded.preference",
     )

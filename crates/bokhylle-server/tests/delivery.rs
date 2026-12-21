@@ -541,7 +541,111 @@ async fn failed_deliveries_can_be_retried() {
     .await;
     assert_eq!(status, StatusCode::ACCEPTED);
     assert_eq!(retried["status"], "SENT");
+    let (status, _) = post_json(
+        &test_app,
+        &format!("/api/deliveries/{delivery_id}/retry"),
+        &cookie,
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(smtp.messages.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn retry_by_an_admin_rechecks_the_recipient_and_child_assignment() {
+    let (app, _root, cookie, book, file) = app_with_book().await;
+    let smtp = start_smtp().await;
+    configure_smtp(&app, "127.0.0.1", smtp.addr.port()).await;
+    let child = app
+        .state
+        .auth
+        .create_user("child", "password123", Role::User)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE users SET profile_type='child' WHERE id=?")
+        .bind(child.id)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    let delivery: i64 = sqlx::query_scalar(
+        "INSERT INTO deliveries(book_id,file_id,user_id,address,status,file_sha256)
+         SELECT ?,id,?,'child@example.test','FAILED',sha256 FROM book_files WHERE id=? RETURNING id",
+    ).bind(book).bind(child.id).bind(file).fetch_one(&app.state.db).await.unwrap();
+    let url = format!("/api/deliveries/{delivery}/retry");
+    let (status, _) = post_json(&app, &url, &cookie, json!({})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    bokhylle_server::user_books::add(&app.state.db, child.id, book, "parent_assigned")
+        .await
+        .unwrap();
+    sqlx::query("UPDATE users SET disabled=1 WHERE id=?")
+        .bind(child.id)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    let (status, _) = post_json(&app, &url, &cookie, json!({})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(smtp.messages.lock().unwrap().is_empty());
+
+    sqlx::query("UPDATE users SET disabled=0 WHERE id=?")
+        .bind(child.id)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    let (status, sent) = post_json(&app, &url, &cookie, json!({})).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(sent["status"], "SENT");
+    assert_eq!(smtp.messages.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_replacement_cannot_be_sent_before_scan_or_by_retrying_an_older_delivery() {
+    let (app, _library_dir, cookie, book, file) = app_with_book().await;
+    let smtp = start_smtp().await;
+    configure_smtp(&app, "127.0.0.1", smtp.addr.port()).await;
+    post_json(
+        &app,
+        "/api/delivery-targets",
+        &cookie,
+        json!({"address":"reader@example.test"}),
+    )
+    .await;
+    let path: String = sqlx::query_scalar("SELECT path FROM book_files WHERE id=?")
+        .bind(file)
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    let mut other = std::fs::read(&path).unwrap();
+    let middle = other.len() / 2;
+    other[middle] ^= 1;
+    std::fs::write(&path, &other).unwrap();
+    let (status, failed) = post_json(
+        &app,
+        &format!("/api/books/{book}/files/{file}/deliver"),
+        &cookie,
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(failed["status"], "FAILED");
+    assert!(failed["errorMessage"].as_str().unwrap().contains("changed"));
+    // Simulate acceptance of a revision with the existing file id.
+    let digest = bokhylle_server::library::hash_file(std::path::Path::new(&path)).unwrap();
+    sqlx::query("UPDATE book_files SET sha256=? WHERE id=?")
+        .bind(digest)
+        .bind(file)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    let (status, _) = post_json(
+        &app,
+        &format!("/api/deliveries/{}/retry", failed["id"]),
+        &cookie,
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(smtp.messages.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

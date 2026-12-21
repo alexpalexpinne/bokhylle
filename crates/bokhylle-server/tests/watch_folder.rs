@@ -350,11 +350,18 @@ async fn completed_journal_recovers_cleanup_even_when_watcher_is_disabled() {
     std::fs::create_dir_all(&staging).unwrap();
     let source = root.join("completed.epub");
     let staged = staging.join(format!("{}.epub", uuid::Uuid::new_v4()));
-    std::fs::write(&source, b"already imported").unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let files = bokhylle_library::fixtures::generate_library(tmp.path(), 1).unwrap();
+    let target = app.state.paths.library_root.join("completed.epub");
+    std::fs::copy(&files[0], &target).unwrap();
+    bokhylle_server::library::index_placed_file(&app.state, &target)
+        .await
+        .unwrap();
+    std::fs::copy(&target, &source).unwrap();
     std::fs::copy(&source, &staged).unwrap();
     let digest = bokhylle_server::library::hash_file(&source).unwrap();
-    sqlx::query("INSERT INTO watch_imports (id, source_path, staged_path, target_path, sha256, status) VALUES ('completed', ?, ?, '', ?, 'imported')")
-        .bind(source.to_string_lossy().as_ref()).bind(staged.to_string_lossy().as_ref()).bind(digest).execute(&app.state.db).await.unwrap();
+    sqlx::query("INSERT INTO watch_imports (id, source_path, staged_path, target_path, sha256, status) VALUES ('completed', ?, ?, ?, ?, 'imported')")
+        .bind(source.to_string_lossy().as_ref()).bind(staged.to_string_lossy().as_ref()).bind(target.to_string_lossy().as_ref()).bind(digest).execute(&app.state.db).await.unwrap();
     assert_eq!(watch_folder::tick(&app.state).await.unwrap(), 0);
     assert!(!source.exists());
     assert!(!staged.exists());
@@ -399,4 +406,67 @@ async fn recovery_removes_only_stale_owned_orphans() {
     assert!(recent.exists());
     assert!(unknown.exists());
     assert!(protected.exists());
+}
+
+#[tokio::test]
+async fn interrupted_watch_cleanup_preserves_both_inputs_until_the_library_copy_is_verified() {
+    let app = common::test_app().await;
+    let root = app.state.paths.config_dir.join("ingest");
+    let stage = app.state.paths.config_dir.join("staging/watch");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&stage).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let files = bokhylle_library::fixtures::generate_library(tmp.path(), 2).unwrap();
+    let source = root.join("copy.epub");
+    let staged = stage.join(format!("{}.epub", uuid::Uuid::new_v4()));
+    let target = app.state.paths.library_root.join("copy.epub");
+    for file in [&source, &staged, &target] {
+        std::fs::copy(&files[0], file).unwrap();
+    }
+    bokhylle_server::library::index_placed_file(&app.state, &target)
+        .await
+        .unwrap();
+    let digest = bokhylle_server::library::hash_file(&source).unwrap();
+    sqlx::query(
+        "INSERT INTO watch_imports (id,source_path,staged_path,target_path,sha256,status)
+        VALUES('after-index',?,?,?,?,'imported')",
+    )
+    .bind(source.to_str().unwrap())
+    .bind(staged.to_str().unwrap())
+    .bind(target.to_str().unwrap())
+    .bind(&digest)
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+    assert!(matches!(
+        bokhylle_server::services::library_files::delete(&app.state, 1, None).await,
+        Err(bokhylle_server::error::AppError::Conflict(_))
+    ));
+    std::fs::remove_file(&target).unwrap();
+    for _ in 0..2 {
+        watch_folder::recover(&app.state).await.unwrap();
+        assert!(source.exists() && staged.exists());
+        let status = watch_folder::status(&app.state).await.unwrap();
+        assert_eq!(status.cleanup_pending, 1);
+        assert!(status.last_error.is_some());
+        std::fs::copy(&files[1], &target).unwrap();
+    }
+    std::fs::copy(&files[0], &target).unwrap();
+    std::fs::copy(&files[1], &staged).unwrap();
+    watch_folder::recover(&app.state).await.unwrap();
+    assert!(source.exists() && staged.exists());
+    std::fs::copy(&files[0], &staged).unwrap();
+    watch_folder::recover(&app.state).await.unwrap();
+    assert!(!source.exists() && !staged.exists());
+    assert_eq!(
+        watch_folder::status(&app.state)
+            .await
+            .unwrap()
+            .cleanup_pending,
+        0
+    );
+    assert_eq!(
+        bokhylle_server::library::hash_file(&target).unwrap(),
+        digest
+    );
 }

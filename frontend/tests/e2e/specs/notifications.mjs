@@ -19,6 +19,8 @@ export default async function notifications(page, { base }) {
     { id: 2, kind: 'request', title: 'Robin asked for Where Maps End', body: 'Please add this fictional book.', read: true, bookId: 77, acquisitionId: null, createdAt: Math.floor(Date.now() / 1000) },
     { id: 1, kind: 'ready', title: 'Where Maps End is ready', body: 'Your fictional book is on your shelf.', read: false, bookId: 77, acquisitionId: 'maps-version', createdAt: Math.floor(Date.now() / 1000) },
   ]
+  let requests = [pending]
+  let offline = false
   let failDismiss = false
   let failRead = false
   let holdNext = false
@@ -46,7 +48,9 @@ export default async function notifications(page, { base }) {
       items = items.map((item) => ({ ...item, read: true }))
       return route.fulfill({ json: { updated: 1 } })
     }
-    const data = { items: structuredClone(items), unread: items.filter((item) => !item.read).length, pendingRequests: 1, pendingRequestItems: [pending] }
+    if (offline) return route.fulfill({ status: 503, json: { message: 'Try again later' } })
+    const data = { items: structuredClone(items), unread: items.filter((item) => !item.read).length,
+      pendingRequests: requests.length, pendingRequestItems: requests }
     if (holdNext) {
       holdNext = false
       const held = new Promise((resolve) => { releasePoll = resolve })
@@ -116,6 +120,31 @@ export default async function notifications(page, { base }) {
     expect(await page.getByRole('button', { name: 'Notifications', exact: true }).count() === 1, 'an older poll cannot undo Mark all read')
     expect(await panel.getByRole('button', { name: /^Dismiss notification:/ }).count() === 1, 'Mark all read keeps alerts available for dismissal')
     expect(await panel.getByRole('button', { name: /^Dismiss notification:/ }).evaluate((button) => button === document.activeElement), 'marking read preserves keyboard focus')
+    requests = [pending, { ...pending, id: 8, requesterUserId: 90, requester: 'Fern' }]
+    items = requests.map(({ id, title, requester }) => ({ id: id + 100, kind: 'request', title: `${requester} asked for ${title}`,
+      body: 'Open notifications to decide.', read: false, requestId: id, bookId: 77, acquisitionId: null, createdAt: Math.floor(Date.now() / 1000) }))
+    await page.route('**/api/requests/*/*', (route) => {
+      const [, id, action] = route.request().url().match(/requests\/(\d+)\/(approve|decline)$/)
+      const request = requests.find((request) => request.id === Number(id))
+      requests = requests.filter((item) => item !== request)
+      // Even if the following poll fails we have a confirmed decision.
+      offline = true
+      const approval = action === 'approve'
+      return route.fulfill({ json: { request: { ...request, status: approval ? 'approved' : 'declined', phase: approval ? 'looking' : 'declined' } } })
+    })
+    await page.reload({ waitUntil: 'networkidle' })
+    await page.getByRole('button', { name: 'Notifications, 2 unread', exact: true }).click()
+    const fern = panel.getByRole('link', { name: /Fern asked/ })
+    expect(await fern.getAttribute('href') === '/requests?request=8', 'a request alert links to the correct reader even with identical books')
+    await panel.getByRole('button', { name: 'Approve', exact: true }).first().click()
+    await page.waitForFunction(() => document.activeElement?.dataset.approveRequest === '8')
+    await panel.getByRole('status').filter({ hasText: /Robin.*Looking for a copy/ }).waitFor({ state: 'attached' })
+    expect(await trigger.count() === 1 && await fern.count() === 1, 'only the resolved request loses its unread mark')
+    expect(await panel.getByText('Open notifications to decide.').count() === 1, 'only one instruction remains')
+    await panel.getByRole('button', { name: 'Decline', exact: true }).click()
+    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Notifications')
+    expect(await panel.getByText('Open notifications to decide.').count() === 0, 'no stale instructions remain')
+    expect(await panel.getByRole('status').innerText() === 'Declined “Where Maps End” for Fern.', 'the exact decision is announced')
   } finally {
     releasePoll?.()
   }

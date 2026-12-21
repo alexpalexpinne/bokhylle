@@ -3,7 +3,7 @@ import { BrandMark } from './BrandMark'
 /** Shared mark and wordmark for the app header and sign-in screen. */
 export function BrandLockup({ large = false, stacked = false }: { large?: boolean; stacked?: boolean }) {
   return (
-    <span className={`inline-flex items-center text-ink ${stacked ? 'flex-col gap-5' : large ? 'gap-3' : 'gap-2.5'}`}>
+    <span className={`inline-flex items-center text-ink ${stacked ? 'flex-col gap-5' : large ? 'gap-3' : 'gap-[10px]'}`}>
       <BrandMark size={stacked ? 96 : large ? 40 : 26} />
       <span
         aria-hidden

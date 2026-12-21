@@ -5,6 +5,7 @@
 pub mod acquisitions;
 pub mod books;
 pub mod delivery;
+pub mod library_files;
 pub mod reader;
 pub mod recommendations;
 pub mod releases;

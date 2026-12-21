@@ -89,6 +89,16 @@ pub async fn run(state: &AppState, acquisition_id: &str) -> Result<(), AppError>
         return Ok(());
     };
 
+    let status = acquisition.status()?;
+    if matches!(
+        status,
+        AcquisitionStatus::Downloaded | AcquisitionStatus::Importing
+    ) {
+        // Inspection and placement retries already have a download or target.
+        crate::import_pipeline::spawn(state, acquisition_id.to_string());
+        return Ok(());
+    }
+
     if let Some(input) = crate::http_acquisition::input(state, acquisition_id).await? {
         return crate::http_acquisition::run(state, acquisition_id, input).await;
     }
@@ -99,7 +109,6 @@ pub async fn run(state: &AppState, acquisition_id: &str) -> Result<(), AppError>
         return Ok(());
     };
 
-    let status = acquisition.status()?;
     if !matches!(
         status,
         AcquisitionStatus::Requested | AcquisitionStatus::Searching | AcquisitionStatus::Evaluating

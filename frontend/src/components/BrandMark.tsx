@@ -1,10 +1,12 @@
 type BrandMarkProps = {
   size?: number
   className?: string
+  /** Loading motion: the terracotta book straightens into the shelf. */
+  shelving?: boolean
 }
 
 /** The approved B/H bookshelf mark, adapted to Paper and Ink with currentColor. */
-export function BrandMark({ size = 32, className = '' }: BrandMarkProps) {
+export function BrandMark({ size = 32, className = '', shelving = false }: BrandMarkProps) {
   return (
     <svg
       width={size}
@@ -32,6 +34,7 @@ export function BrandMark({ size = 32, className = '' }: BrandMarkProps) {
         rx="6"
         fill="#D46E3D"
         transform="rotate(-10 484 260)"
+        className={shelving ? 'brand-mark-shelving' : undefined}
       />
     </svg>
   )

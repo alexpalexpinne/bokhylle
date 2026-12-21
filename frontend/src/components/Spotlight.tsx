@@ -204,7 +204,7 @@ export function Spotlight({ items, preferredLanguages }: { items: SpotlightItem[
       <div ref={impressionRef} className="spotlight-display" data-decorated={decorated}>
         <Link ref={coverRef} to={to} state={linkState} aria-label={`View ${item.title}`} viewTransition className="spotlight-cover">
           {cover ? (
-            <BookCover key={cover} src={cover} loading="eager" fetchPriority="high" style={{ viewTransitionName: 'book-cover' }} onReady={() => {
+            <BookCover key={cover} src={cover} sizes="(min-width: 900px) 224px, (min-width: 640px) 160px, 134px" loading="eager" fetchPriority="high" style={{ viewTransitionName: 'book-cover' }} onReady={() => {
               const image = coverRef.current?.querySelector('img')
               setWideCover(image && image.naturalWidth / image.naturalHeight > 1.2 ? cover : null)
             }} />

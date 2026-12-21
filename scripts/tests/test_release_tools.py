@@ -94,6 +94,13 @@ class ReleaseTools(unittest.TestCase):
         self.assertEqual(valid.returncode, 0, valid.stderr)
         self.assertIn('content="https://demo.example.com"', (output / "index.html").read_text())
         self.assertTrue((output / "assets/bokhylle-icon.svg").is_file())
+        page = (output / "index.html").read_text()
+        self.assertNotIn("http://localhost:8081", page)
+        self.assertEqual(page.count('href="https://demo.example.com"'), 2)
+        for sample in ("black-beauty", "treasure-island", "wuthering-heights"):
+            asset = f"assets/cover-{sample}.jpg"
+            self.assertIn(asset, page)
+            self.assertTrue((output / asset).is_file())
         self.assertFalse((output / "README.md").exists())
         self.assertFalse((output / "build.py").exists())
 

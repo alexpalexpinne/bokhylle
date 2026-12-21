@@ -1,17 +1,14 @@
-import type { SeriesContinuation } from '../api/recommendations'
 import { clearBrowseState, invalidateBrowseData } from './browseState'
 import type { CollectionDetail } from '../api/collections'
 import type {
-  AuthorSummary, BookSummary, ContinueReadingItem, HomeRail, SpotlightItem, Updates,
+  AuthorSummary, BookSummary, HomeRail, SpotlightItem, Updates,
 } from '../api/library'
 
 export type HomeSnapshot = {
-  series: SeriesContinuation[]
   spotlight: SpotlightItem[]
   recommendations: SpotlightItem[]
   updates: Updates | null
   recent: BookSummary[]
-  continueReading: ContinueReadingItem[]
   highlights: BookSummary[]
   authors: AuthorSummary[]
   shelves: CollectionDetail[]
@@ -21,13 +18,19 @@ export type HomeSnapshot = {
   loadedSections: string[]
 }
 
-const PREFIX = 'bokhylle.home.v4.'
+const PREFIX = 'bokhylle.home.v5.'
 const TTL_MS = 15 * 60_000
 const snapshots = new Map<string, HomeSnapshot>()
 const refreshes = new Map<string, number>()
 let refreshSequence = 0
 let generation = 0
 let recommendationRevision = 0
+export const HOME_PROGRESS_CHANGED = 'bokhylle:progress-changed'
+
+export function notifyProgressChanged() {
+  window.dispatchEvent(new Event(HOME_PROGRESS_CHANGED))
+}
+
 export const HOME_RECOMMENDATIONS_CHANGED = 'bokhylle:recommendations-changed'
 
 export function homeRecommendationRevision() {
@@ -60,15 +63,13 @@ export function beginHomeSnapshotRefresh(key: string): () => boolean {
 
 export function emptyHomeSnapshot(): HomeSnapshot {
   return {
-    series: [], spotlight: [], recommendations: [], updates: null, recent: [], continueReading: [],
+    spotlight: [], recommendations: [], updates: null, recent: [],
     highlights: [], authors: [], shelves: [], rails: [], householdBooks: 0, loadedAt: 0, loadedSections: [],
   }
 }
 
 export function hasHomeContent(view: HomeSnapshot): boolean {
-  const reading = view.continueReading.filter((item) =>
-    Number.isFinite(item.percentage) && item.percentage > 0 && item.percentage < 0.995)
-  return [view.series, view.spotlight, view.recommendations, view.recent, reading,
+  return [view.spotlight, view.recommendations, view.recent,
     view.highlights, view.authors, view.shelves, view.rails, view.updates?.discoveries ?? []]
     .some((items) => items.length > 0)
 }
@@ -76,7 +77,7 @@ export function hasHomeContent(view: HomeSnapshot): boolean {
 function validSnapshot(value: unknown): value is HomeSnapshot {
   if (!value || typeof value !== 'object') return false
   const snapshot = value as Record<string, unknown>
-  return ['series', 'spotlight', 'recommendations', 'recent', 'continueReading', 'highlights',
+  return ['spotlight', 'recommendations', 'recent', 'highlights',
     'authors', 'shelves', 'rails'].every((field) => Array.isArray(snapshot[field])) &&
     typeof snapshot.householdBooks === 'number' &&
     typeof snapshot.loadedAt === 'number' && Number.isFinite(snapshot.loadedAt) &&

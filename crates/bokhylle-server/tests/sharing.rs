@@ -61,11 +61,11 @@ async fn book(app: &common::TestApp, key: &str) -> (i64, i64) {
         .await
         .unwrap();
     let path = app.state.paths.library_root.join(format!("{key}.epub"));
-    tokio::fs::write(&path, b"fictional book content")
-        .await
-        .unwrap();
-    let file = sqlx::query("INSERT INTO book_files (edition_id, path, format, size, sha256) VALUES (?, ?, 'epub', 22, ?)")
-        .bind(edition).bind(path.to_str().unwrap()).bind(key).execute(&app.state.db).await.unwrap().last_insert_rowid();
+    let content = format!("fictional book content {key}");
+    tokio::fs::write(&path, &content).await.unwrap();
+    let file = sqlx::query("INSERT INTO book_files (edition_id, path, format, size, sha256) VALUES (?, ?, 'epub', ?, ?)")
+        .bind(edition).bind(path.to_str().unwrap()).bind(content.len() as i64)
+        .bind(bokhylle_server::library::hash_file(&path).unwrap()).execute(&app.state.db).await.unwrap().last_insert_rowid();
     (id, file)
 }
 
@@ -367,6 +367,7 @@ async fn private_books_are_hidden_across_http_opds_and_shared_services() {
     for path in [
         format!("/api/books/{id}"),
         format!("/api/books/{id}/cover"),
+        format!("/api/books/{id}/cover?width=160"),
         format!("/api/books/{id}/related"),
         format!("/api/books/{id}/files/{file}/download"),
         format!("/api/books/{id}/files/{file}/content"),

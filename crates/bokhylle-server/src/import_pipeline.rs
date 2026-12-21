@@ -13,6 +13,10 @@ use crate::error::AppError;
 use crate::library;
 use crate::settings;
 
+mod completion;
+
+pub(crate) use completion::retire_file;
+
 pub fn spawn(state: &AppState, acquisition_id: String) {
     let key = format!("import-{acquisition_id}");
     if !state.imports.try_acquire(&key) {
@@ -20,7 +24,20 @@ pub fn spawn(state: &AppState, acquisition_id: String) {
     }
     let state = state.clone();
     tokio::spawn(async move {
-        if let Err(error) = run(&state, &acquisition_id).await {
+        let mut result = run(&state, &acquisition_id).await;
+        for delay in [250, 1000, 3000] {
+            if !matches!(result, Err(AppError::Internal(_))) {
+                break;
+            }
+            // A database error at the commit boundary does not imply a bad
+            // release. Retry the journal with the per-acquisition guard held.
+            if !has_recovery_record(&state, &acquisition_id).await {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+            result = run(&state, &acquisition_id).await;
+        }
+        if let Err(error) = result {
             tracing::warn!(
                 acquisition_id = %acquisition_id,
                 %error,
@@ -32,7 +49,22 @@ pub fn spawn(state: &AppState, acquisition_id: String) {
     });
 }
 
+async fn has_recovery_record(state: &AppState, id: &str) -> bool {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pending_imports p JOIN acquisitions a
+        ON a.id=p.acquisition_id WHERE a.id=? AND a.status='IMPORTING')",
+    )
+    .bind(id)
+    .fetch_one(&state.db)
+    .await
+    .unwrap_or(true)
+}
+
 async fn mark_failed(state: &AppState, acquisition_id: &str, error: &AppError) {
+    if matches!(error, AppError::Internal(_)) && has_recovery_record(state, acquisition_id).await {
+        tracing::warn!(acquisition_id, "import.journal.retained_for_recovery");
+        return;
+    }
     let Ok(Some(acquisition)) = acquisition::get(&state.db, acquisition_id).await else {
         return;
     };
@@ -67,10 +99,22 @@ async fn mark_failed(state: &AppState, acquisition_id: &str, error: &AppError) {
 }
 
 pub async fn recover(state: &AppState) {
+    // Old releases could leave a journal behind after a review was ignored.
+    // These jobs are terminal. Release the reservation, never the file itself.
+    if let Err(error) = sqlx::query(
+        "DELETE FROM pending_imports WHERE acquisition_id IN
+        (SELECT id FROM acquisitions WHERE status = 'CANCELLED')",
+    )
+    .execute(&state.db)
+    .await
+    {
+        tracing::warn!(%error, "import.recovery.cancelled_journals");
+    }
     let rows: Vec<(String, String, Option<String>)> = match sqlx::query_as(
         "SELECT id, status, content_path
          FROM acquisitions
          WHERE status IN ('DOWNLOADED', 'INSPECTING', 'IDENTIFIED', 'IMPORTING')
+            OR (status = 'READY' AND completion_pending = 1)
          ORDER BY created_at",
     )
     .fetch_all(&state.db)
@@ -83,8 +127,11 @@ pub async fn recover(state: &AppState) {
         }
     };
 
-    for (id, _, content_path) in rows {
-        if content_path.is_none() && !resolve_content_path(state, &id).await.unwrap_or(false) {
+    for (id, status, content_path) in rows {
+        if !matches!(status.as_str(), "IMPORTING" | "READY")
+            && content_path.is_none()
+            && !resolve_content_path(state, &id).await.unwrap_or(false)
+        {
             tracing::info!(acquisition_id = %id, "import.recovery.awaiting_content");
             continue;
         }
@@ -100,6 +147,12 @@ pub async fn run(state: &AppState, acquisition_id: &str) -> Result<(), AppError>
     };
 
     let status = acquisition.status()?;
+    if status == AcquisitionStatus::Ready {
+        return completion::follow_up(state, acquisition_id).await;
+    }
+    if status == AcquisitionStatus::Importing && completion::resume(state, &acquisition).await? {
+        return Ok(());
+    }
     if !matches!(
         status,
         AcquisitionStatus::Downloaded
@@ -135,8 +188,28 @@ pub async fn run(state: &AppState, acquisition_id: &str) -> Result<(), AppError>
         .await?
         .expect("acquisition exists");
 
-    let Some(artifact) = crate::artifact::StagedArtifact::from_acquisition(state, &acquisition)
+    let check = (state.clone(), acquisition.clone());
+    let Some(artifact) = tokio::task::spawn_blocking(move || {
+        crate::artifact::StagedArtifact::from_acquisition(&check.0, &check.1)
+    })
+    .await
+    .map_err(|e| AppError::Unavailable(e.to_string()))?
     else {
+        if status == AcquisitionStatus::Importing {
+            // Older releases could clear the journal before committing Ready.
+            // Only recover when this acquisition identifies the exact stored file.
+            if !completion::resume_legacy(state, &acquisition).await? {
+                review(
+                    state,
+                    acquisition_id,
+                    "",
+                    ReviewReasonView::UnverifiedPlacement,
+                    &[],
+                )
+                .await?;
+            }
+            return Ok(());
+        }
         acquisition::fail_import(
             &state.db,
             acquisition_id,
@@ -157,15 +230,7 @@ pub async fn run(state: &AppState, acquisition_id: &str) -> Result<(), AppError>
         language: expected_book.language,
     };
 
-    if status == AcquisitionStatus::Importing && finalize_pending(state, acquisition_id).await? {
-        return Ok(());
-    }
-
     let staging = state.paths.config_dir.join("staging").join(acquisition_id);
-
-    if staging.exists() {
-        let _ = std::fs::remove_dir_all(&staging);
-    }
 
     let inspection = {
         let content = artifact.path.clone();
@@ -235,6 +300,7 @@ pub enum ReviewReasonView {
     MultipleCandidates,
     NoFiles,
     Duplicate,
+    UnverifiedPlacement,
 }
 
 impl ReviewReasonView {
@@ -244,6 +310,7 @@ impl ReviewReasonView {
             Self::MultipleCandidates => "multiple_candidates",
             Self::NoFiles => "no_supported_files",
             Self::Duplicate => "duplicate_of_other_book",
+            Self::UnverifiedPlacement => "unverified_placement",
         }
     }
 
@@ -253,6 +320,9 @@ impl ReviewReasonView {
             Self::MultipleCandidates => "Several possible books were found in the download",
             Self::NoFiles => "No supported ebook files were found in the download",
             Self::Duplicate => "This file already exists for a different book",
+            Self::UnverifiedPlacement => {
+                "The imported file could not be verified. Check the library and restore the source before retrying."
+            }
         }
     }
 }
@@ -311,18 +381,26 @@ pub async fn import_candidate(
     candidate: &ImportCandidate,
 ) -> Result<(), AppError> {
     let source = candidate.path.clone();
-    let (digest, size, mtime) = tokio::task::spawn_blocking(move || {
-        let digest = library::hash_file(&source)?;
-        let metadata = std::fs::metadata(&source)?;
-        let mtime = metadata
-            .modified()
-            .ok()
-            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|duration| duration.as_secs() as i64);
-        Ok::<_, AppError>((digest, metadata.len() as i64, mtime))
+    let downloads = state.paths.downloads_dir.clone();
+    let staging = state.paths.config_dir.join("staging").join(acquisition_id);
+    let (digest, size) = tokio::task::spawn_blocking(move || {
+        if !crate::paths::is_within(&downloads, &source)
+            && !crate::paths::is_within(&staging, &source)
+        {
+            return Err(AppError::Unprocessable(
+                "The source is outside the download or staging directory.".into(),
+            ));
+        }
+        let metadata = std::fs::symlink_metadata(&source)?;
+        if !metadata.is_file() || metadata.len() > Limits::default().max_file_bytes {
+            return Err(AppError::Unprocessable(
+                "The imported file is invalid or too large.".into(),
+            ));
+        }
+        Ok::<_, AppError>((library::hash_file(&source)?, metadata.len() as i64))
     })
     .await
-    .map_err(|error| AppError::Unavailable(error.to_string()))??;
+    .map_err(|e| AppError::Unavailable(e.to_string()))??;
 
     let existing: Option<(i64, i64)> = sqlx::query_as(
         "SELECT bf.id, e.book_id
@@ -337,15 +415,8 @@ pub async fn import_candidate(
     if let Some((existing_file_id, existing_book_id)) = existing {
         if existing_book_id == book_id {
             transition_if(state, acquisition_id, AcquisitionStatus::Importing).await?;
-            acquisition::log_event(
-                &state.db,
-                acquisition_id,
-                "import.duplicate",
-                Some(json!({ "reason": "same_file", "fileId": existing_file_id })),
-            )
-            .await?;
-            // The file already exists, so a requested send must still resolve it.
-            finish_ready(state, acquisition_id, Some(existing_file_id)).await?;
+            completion::duplicate(state, acquisition_id, book_id, existing_file_id, &digest)
+                .await?;
             return Ok(());
         }
 
@@ -362,7 +433,8 @@ pub async fn import_candidate(
 
     transition_if(state, acquisition_id, AcquisitionStatus::Importing).await?;
 
-    let format = BookFormat::from_extension(&candidate.format).unwrap_or(BookFormat::Epub);
+    let format = BookFormat::from_extension(&candidate.format)
+        .ok_or_else(|| AppError::Unprocessable("Unsupported import format".into()))?;
     let canonical = canonical_path(state, book_id, &candidate.title, format).await?;
 
     // Journal the placement first so recovery can finish the DB record if we
@@ -381,131 +453,53 @@ pub async fn import_candidate(
 
     place_file(state, &candidate.path, &canonical, &digest).await?;
 
-    let file_id = library::add_file_to_library(
-        &state.db,
-        book_id,
-        &canonical,
-        format,
-        size,
-        &digest,
-        mtime,
-        Some(&candidate.path.to_string_lossy()),
-    )
-    .await?;
-
-    library::covers::imported(state, book_id, &canonical, format, &digest).await;
-    clear_pending(state, acquisition_id).await?;
-
-    acquisition::log_event(
-        &state.db,
-        acquisition_id,
-        "import.completed",
-        Some(json!({
-            "fileId": file_id,
-            "path": canonical,
-            "format": candidate.format,
-        })),
-    )
-    .await?;
-
-    tracing::info!(acquisition_id, path = %canonical.display(), "import.completed");
-    finish_ready(state, acquisition_id, Some(file_id)).await?;
-    Ok(())
+    completion::placed(state, acquisition_id, book_id).await
 }
 
-async fn finish_ready(
-    state: &AppState,
-    acquisition_id: &str,
-    file_id: Option<i64>,
-) -> Result<(), AppError> {
-    acquisition::transition(
-        &state.db,
-        acquisition_id,
-        AcquisitionStatus::Ready,
-        file_id.map(|file_id| json!({ "fileId": file_id })),
-    )
-    .await?;
-
-    deliver_if_requested(state, acquisition_id, file_id).await;
-    crate::notifications::for_requesters(
-        &state.db,
-        acquisition_id,
-        "ready",
-        "Added to your library",
-        None,
-    )
-    .await
-    .ok();
-
+async fn cleanup_requested(state: &AppState, acquisition_id: &str) -> Result<bool, AppError> {
     let http_owned: i64 = sqlx::query_scalar(
         "SELECT COALESCE(download_provider = 'http', 0) FROM acquisitions WHERE id = ?",
     )
     .bind(acquisition_id)
     .fetch_one(&state.db)
     .await?;
-    if http_owned != 0
+    Ok(http_owned != 0
         || state
             .settings
             .get_bool(settings::CLEANUP_DOWNLOADS, false)
-            .await
-            .unwrap_or(false)
-    {
-        cleanup_download(state, acquisition_id).await;
-    }
-
-    Ok(())
+            .await?)
 }
 
-async fn latest_file_id(state: &AppState, book_id: i64) -> Option<i64> {
-    sqlx::query_scalar(
-        "SELECT f.id FROM book_files f
-         JOIN editions e ON e.id = f.edition_id
-         WHERE e.book_id = ?
-         ORDER BY f.id DESC
-         LIMIT 1",
-    )
-    .bind(book_id)
-    .fetch_optional(&state.db)
-    .await
-    .ok()
-    .flatten()
-}
-
-async fn deliver_if_requested(state: &AppState, acquisition_id: &str, file_id: Option<i64>) {
-    let Ok(Some(acquisition)) = acquisition::get(&state.db, acquisition_id).await else {
-        return;
-    };
-    let Some(file_id) = file_id else {
-        return;
-    };
-
-    let users =
-        match crate::acquisition_requests::pending_deliveries(&state.db, acquisition_id).await {
-            Ok(users) => users,
-            Err(_) => return,
-        };
-
+async fn deliver_if_requested(
+    state: &AppState,
+    acquisition_id: &str,
+    book_id: i64,
+    file_id: i64,
+) -> Result<(), AppError> {
+    let users = crate::acquisition_requests::pending_deliveries(&state.db, acquisition_id).await?;
     for intent in users {
         let user_id = intent.user_id;
-        let result = if let Some(address) = intent.delivery_address {
-            crate::delivery::deliver_to_resolved(
-                state,
-                user_id,
-                acquisition.book_id,
-                file_id,
-                intent.delivery_target_id,
-                &address,
-            )
-            .await
-        } else {
-            crate::delivery::deliver(state, user_id, acquisition.book_id, file_id, None).await
+        let target = match intent.delivery_address {
+            Some(address) => Ok((intent.delivery_target_id, address)),
+            None => crate::delivery::resolve_target(state, user_id, None).await,
+        };
+        let result = match target {
+            Ok((target_id, address)) => {
+                crate::delivery::deliver_to_resolved(
+                    state,
+                    user_id,
+                    book_id,
+                    file_id,
+                    target_id,
+                    &address,
+                    Some(acquisition_id),
+                )
+                .await
+            }
+            Err(error) => Err(error),
         };
         match result {
             Ok(record) => {
-                // A delivery record exists, so the intent is satisfied even
-                // when the send itself failed.
-                let _ =
-                    crate::acquisition_requests::consume(&state.db, acquisition_id, user_id).await;
                 let failed = record.status == "FAILED";
                 acquisition::log_event(
                     &state.db,
@@ -527,7 +521,7 @@ async fn deliver_if_requested(state: &AppState, acquisition_id: &str, file_id: O
                 crate::notifications::create_for_book(
                     &state.db,
                     user_id,
-                    Some(acquisition.book_id),
+                    Some(book_id),
                     if failed { "failed" } else { "sent" },
                     if failed {
                         "Could not send to your reader"
@@ -568,7 +562,7 @@ async fn deliver_if_requested(state: &AppState, acquisition_id: &str, file_id: O
                 crate::notifications::create_for_book(
                     &state.db,
                     user_id,
-                    Some(acquisition.book_id),
+                    Some(book_id),
                     "failed",
                     "Could not send to your reader",
                     Some(&error.to_string()),
@@ -580,55 +574,62 @@ async fn deliver_if_requested(state: &AppState, acquisition_id: &str, file_id: O
             }
         }
     }
+    Ok(())
 }
 
-async fn cleanup_download(state: &AppState, acquisition_id: &str) {
-    let Ok(Some(acquisition)) = acquisition::get(&state.db, acquisition_id).await else {
-        return;
+async fn cleanup_download(state: &AppState, acquisition_id: &str) -> Result<(), AppError> {
+    let Some(acquisition) = acquisition::get(&state.db, acquisition_id).await? else {
+        return Ok(());
     };
     if acquisition.download_provider.as_deref() == Some("http") {
-        if let Some(path) = acquisition.content_path.as_deref() {
-            let path = Path::new(path);
-            if crate::http_acquisition::owned_file(state, acquisition_id, path) {
-                let _ = tokio::fs::remove_file(path).await;
-                if let Some(parent) = path.parent() {
-                    let _ = tokio::fs::remove_dir(parent).await;
+        if let Some(path) = acquisition.content_path {
+            let state = state.clone();
+            let id = acquisition_id.to_owned();
+            tokio::task::spawn_blocking(move || {
+                let path = Path::new(&path);
+                if path.try_exists()? && crate::http_acquisition::owned_file(&state, &id, path) {
+                    std::fs::remove_file(path)?;
+                    if let Some(parent) = path.parent() {
+                        let _ = std::fs::remove_dir(parent);
+                    }
                 }
-            }
+                Ok::<_, AppError>(())
+            })
+            .await
+            .map_err(|error| AppError::Unavailable(error.to_string()))??;
         }
-        return;
+        return Ok(());
     }
     if acquisition.download_provider.as_deref() == Some("sabnzbd") {
-        // SABnzbd owns its completed files and history. The torrent cleanup
-        // setting must not send a SAB job id to qBittorrent.
-        return;
+        // SABnzbd owns its completed files and history.
+        return Ok(());
     }
     let Some(provider_id) = acquisition.provider_download_id.as_deref() else {
-        return;
+        return Ok(());
     };
     let Some(factory) = state.providers.as_ref() else {
-        return;
+        return Ok(());
     };
-    let Ok(Some(downloader)) = factory.downloader(state).await else {
-        return;
+    let Some(downloader) = factory.downloader(state).await? else {
+        return Ok(());
     };
-
     let configured = state
         .settings
         .get_string(settings::QBITTORRENT_CATEGORY, DEFAULT_CATEGORY)
-        .await
-        .unwrap_or_else(|_| DEFAULT_CATEGORY.to_string());
+        .await?;
     let category = match configured.trim() {
         "" => DEFAULT_CATEGORY,
         value => value,
     };
-
-    match downloader.cancel_owned(provider_id, category, true).await {
-        Ok(_) => tracing::info!(acquisition_id, "import.cleanup.completed"),
-        Err(error) => {
+    downloader
+        .cancel_owned(provider_id, category, true)
+        .await
+        .map_err(|error| {
             tracing::warn!(acquisition_id, %error, "import.cleanup.failed");
-        }
-    }
+            AppError::Unavailable("Could not clean up the completed download.".into())
+        })?;
+    tracing::info!(acquisition_id, "import.cleanup.completed");
+    Ok(())
 }
 
 pub async fn resolve_review(
@@ -1051,8 +1052,8 @@ fn importer_inspect(
     staging: &Path,
     expected: &ExpectedImport,
 ) -> Result<Inspection, AppError> {
-    if staging.exists() {
-        let _ = std::fs::remove_dir_all(staging);
+    if staging.try_exists()? {
+        std::fs::remove_dir_all(staging)?;
     }
     std::fs::create_dir_all(staging)?;
 
@@ -1071,10 +1072,11 @@ async fn record_pending(
     format: BookFormat,
     source_path: Option<&str>,
 ) -> Result<(), AppError> {
-    sqlx::query(
+    let journal = sqlx::query(
         "INSERT INTO pending_imports
             (acquisition_id, book_id, target_path, sha256, size, format, source_path)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
+         SELECT id, book_id, ?, ?, ?, ?, ? FROM acquisitions
+         WHERE id = ? AND book_id = ? AND status = 'IMPORTING'
          ON CONFLICT(acquisition_id) DO UPDATE SET
             book_id = excluded.book_id,
             target_path = excluded.target_path,
@@ -1083,107 +1085,21 @@ async fn record_pending(
             format = excluded.format,
             source_path = excluded.source_path",
     )
-    .bind(acquisition_id)
-    .bind(book_id)
     .bind(target.to_string_lossy().to_string())
     .bind(digest)
     .bind(size)
     .bind(format.as_str())
     .bind(source_path)
+    .bind(acquisition_id)
+    .bind(book_id)
     .execute(&state.db)
     .await?;
-
+    if journal.rows_affected() == 0 {
+        return Err(AppError::Conflict(
+            "The acquisition changed before placement.".into(),
+        ));
+    }
     Ok(())
-}
-
-async fn clear_pending(state: &AppState, acquisition_id: &str) -> Result<(), AppError> {
-    sqlx::query("DELETE FROM pending_imports WHERE acquisition_id = ?")
-        .bind(acquisition_id)
-        .execute(&state.db)
-        .await?;
-    Ok(())
-}
-
-async fn finalize_pending(state: &AppState, acquisition_id: &str) -> Result<bool, AppError> {
-    let pending: Option<(i64, String, String, i64, String, Option<String>)> = sqlx::query_as(
-        "SELECT book_id, target_path, sha256, size, format, source_path
-         FROM pending_imports
-         WHERE acquisition_id = ?",
-    )
-    .bind(acquisition_id)
-    .fetch_optional(&state.db)
-    .await?;
-
-    let Some((book_id, target_path, digest, size, format_value, source_path)) = pending else {
-        return Ok(false);
-    };
-
-    let root = state.paths.library_root.clone();
-    let expected = digest.clone();
-    let (target, placed, mtime) = tokio::task::spawn_blocking(move || {
-        let target = crate::paths::library_target(&root, Path::new(&target_path), false)?;
-        let placed = target.exists() && library::hash_file(&target)? == expected;
-        let mtime = std::fs::metadata(&target)
-            .ok()
-            .and_then(|metadata| metadata.modified().ok())
-            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|duration| duration.as_secs() as i64);
-        Ok::<_, AppError>((target, placed, mtime))
-    })
-    .await
-    .map_err(|error| AppError::Unavailable(error.to_string()))??;
-
-    if !placed {
-        tracing::warn!(
-            acquisition_id,
-            target = %target.display(),
-            "import.pending.stale"
-        );
-        clear_pending(state, acquisition_id).await?;
-        return Ok(false);
-    }
-
-    let existing: Option<i64> = sqlx::query_scalar("SELECT id FROM book_files WHERE sha256 = ?")
-        .bind(&digest)
-        .fetch_optional(&state.db)
-        .await?;
-
-    if existing.is_none() {
-        let format = BookFormat::from_extension(&format_value).unwrap_or(BookFormat::Epub);
-        library::add_file_to_library(
-            &state.db,
-            book_id,
-            &target,
-            format,
-            size,
-            &digest,
-            mtime,
-            source_path.as_deref(),
-        )
-        .await?;
-
-        acquisition::log_event(
-            &state.db,
-            acquisition_id,
-            "import.resumed",
-            Some(json!({ "path": target })),
-        )
-        .await?;
-    }
-
-    if let Some(format) = BookFormat::from_extension(&format_value) {
-        library::covers::imported(state, book_id, &target, format, &digest).await;
-    }
-    clear_pending(state, acquisition_id).await?;
-    transition_if(state, acquisition_id, AcquisitionStatus::Ready).await?;
-    deliver_if_requested(state, acquisition_id, latest_file_id(state, book_id).await).await;
-    tracing::info!(
-        acquisition_id,
-        path = %target.display(),
-        "import.pending.finalized"
-    );
-
-    Ok(true)
 }
 
 fn sanitize_path_component(value: &str) -> String {
