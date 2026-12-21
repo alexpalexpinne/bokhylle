@@ -226,10 +226,14 @@ and acquisitions retain their state.
 
 ### Published image
 
-Once a release image is public, set `BOKHYLLE_IMAGE` in `.env` to its version tag
-or digest, such as `ghcr.io/alexpalexpinne/bokhylle:v0.5.2`. That tag is
-an example; use a tag actually listed on the package. Back up config and library,
-then pull and start through the image overlay:
+The example uses `BOKHYLLE_IMAGE=ghcr.io/alexpalexpinne/bokhylle:v0.6.0`.
+Use a version tag to choose when to upgrade or a digest to select an exact image.
+If you already use `ghcr.io/alexpalexpinne/bokhylle:latest`, you can keep it.
+It follows the highest stable release. Before updating, record your current image
+and [back up config and library](#make-a-full-portable-backup) together.
+
+Pull the image, then run [Compose up](https://docs.docker.com/reference/cli/docker/compose/up/)
+to recreate the service when the image changes. Keep the existing volume mappings.
 
 ```sh
 docker compose -f compose.yaml -f compose.image.yaml pull bokhylle
@@ -239,6 +243,7 @@ docker compose -f compose.yaml -f compose.image.yaml logs --tail=100 bokhylle
 
 Use the same overlay when stopping, inspecting, or updating this installation.
 The volume paths and port stay the same as the source-based configuration.
+After startup, check the version at `/healthz`, sign in and open a familiar book.
 
 ### Source build
 
