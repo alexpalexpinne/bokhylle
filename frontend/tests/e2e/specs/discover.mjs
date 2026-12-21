@@ -264,8 +264,10 @@ export default async function discover(page, { base }) {
   await ownedCard.getByText('On my shelf').waitFor({ timeout: 8000 })
   const requestsBefore = discoverRequests
   // In-SPA navigation only: a full reload legitimately drops the session cache.
+  const searchEntry = await page.evaluate(() => history.state.key)
   await page.getByRole('link', { name: 'Library' }).first().click()
   await page.waitForURL(`${base}/library`)
+  await page.getByRole('link', { name: 'Browse authors' }).waitFor()
   await page.goBack()
   await page.waitForURL((url) => url.pathname === '/discover')
   await page
@@ -277,6 +279,7 @@ export default async function discover(page, { base }) {
     discoverRequests === requestsBefore,
     'the cached search must carry the shelf patch without refetching',
   )
+  expect(await page.evaluate(() => history.state.key) === searchEntry, 'restoring a search must preserve its history entry')
 
   // Fast typing must never be rolled back by a debounced search or a URL
   // update: the input is authoritative.
