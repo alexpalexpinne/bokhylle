@@ -71,7 +71,7 @@ python3 demo/prepare.py --offline --cache-dir /path/to/cache
 python3 demo/prepare.py --verify --current
 ```
 
-`--verify` reads the marker and the entire library without changing anything. Two previously reviewed complete sets from September and October 2026 can still be verified and reset in place. A mixture of editions fails. Use `--current` for release checks and new screenshots. To change an older installation, stop the isolated demo, move its library and visitor config aside together, then prepare a fresh catalogue. Do not copy an earlier visitor database into the new demo.
+`--verify` reads the marker and the entire library without changing anything. Three previously reviewed complete sets from September, October and November 2026 can still be verified and reset in place. A mixture of editions fails. Use `--current` for release checks and new screenshots. To change an older installation, stop the isolated demo, move its library and visitor config aside together, then prepare a fresh catalogue. Do not copy an earlier visitor database into the new demo.
 
 If a download was interrupted, rerun normal preparation to clear incomplete writes for known sample filenames and verify the installed copies. Verification and reset reject unfinished or unexpected files.
 

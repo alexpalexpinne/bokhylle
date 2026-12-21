@@ -22,11 +22,12 @@ MARKER = CONFIG / ".bokhylle-demo"
 MARKER_TEXT = "bokhylle-demo-v1\n"
 MAX_EPUB_BYTES = 20 * 1024 * 1024
 # SHA-256 over the complete, sorted list of "<sha256>  <name>.epub\n" records
-# from books.tsv at 70f4288 and ead28ad. These exact sets can still be reset
+# from books.tsv at 70f4288, ead28ad and d312f2a. These sets can still be reset
 # in place. Never mix editions or use a previous pin for a new download.
 PREVIOUS = {
     "4672f182fae6b8f04ccf6d1117dff12358ae132d2035e9d6e8be3848163b908a": "2026-09-30",
     "a28b6fcaf18d9915abd3ccb10d7a78cd1b9b1d277d06e820c88ebdee984f9fcf": "2026-10-23",
+    "59069b83c0fc388dc1bf69ffc654fcdd6ca3ae6efef37a08712b76722d9483c0": "2026-11-22",
 }
 
 

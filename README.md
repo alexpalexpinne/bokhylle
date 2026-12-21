@@ -148,14 +148,14 @@ chmod 600 .env
 chmod 700 data/config
 ```
 
-Set a unique `BOKHYLLE_ADMIN_PASSWORD` of at least eight characters in `.env`. The first administrator is created only while the database has no users. The commands above use your current non-root user's UID/GID so the container can write the mounted directories. If you use a different owner, set `BOKHYLLE_UID` and `BOKHYLLE_GID` in `.env` to match. The example pins the published image to `v0.5.1`. Then start the app:
+Set a unique `BOKHYLLE_ADMIN_PASSWORD` of at least eight characters in `.env`. The first administrator is created only while the database has no users. The commands above use your current non-root user's UID/GID so the container can write the mounted directories. If you use a different owner, set `BOKHYLLE_UID` and `BOKHYLLE_GID` in `.env` to match. The example pins the published image to `v0.5.2`. Then start the app:
 
 ```sh
 docker compose -f compose.yaml -f compose.image.yaml pull bokhylle
 docker compose -f compose.yaml -f compose.image.yaml up -d --no-build bokhylle
 ```
 
-Open [localhost:8080](http://localhost:8080) on the host and sign in as the administrator. Put an EPUB, PDF or CBZ in `data/library`. Choose **Scan library** during setup or in **Settings → Library**, then open the book. For the published v0.5.1 image, use **Settings → Library**. This branch includes the first-book walkthrough.
+Open [localhost:8080](http://localhost:8080) on the host and sign in as the administrator. Put an EPUB, PDF or CBZ in `data/library`. Choose **Scan library** during setup or in **Settings → Library**, then open the book. For the published v0.5.2 image, use **Settings → Library**. This branch includes the first-book walkthrough.
 
 The Compose defaults are intended for a trusted local network. For access outside your LAN, use an HTTPS reverse proxy and set `BOKHYLLE_SECURE_COOKIES=true`. See [Getting started](docs/getting-started.md) for volume permissions, integrations, and network setup, and [Operations](docs/operations.md) for backups, restores, and updates. Administrators can use **Settings → Server** to check build and storage health, configure database backups, see available releases, and copy diagnostics. The [documentation index](docs/README.md) links the other guides.
 
