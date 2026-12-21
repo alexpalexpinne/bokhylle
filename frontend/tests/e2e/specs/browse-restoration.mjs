@@ -91,7 +91,14 @@ export default async function browseRestoration(page, { base }) {
   // The tablet range previously had a bottom bar without matching page padding.
   for (const width of [390, 700]) {
     await page.setViewportSize({ width, height: 900 })
-    await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight))
+    // Resizing changes the number of shelf rows. Check the actual end of
+    // the page after layout, even if scroll anchoring moved the viewport.
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))))
+    await page.waitForFunction(() => {
+      if (Math.abs(document.documentElement.scrollHeight - window.innerHeight - window.scrollY) < 2) return true
+      window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'instant' })
+      return false
+    })
     const bar = await page.getByRole('navigation', { name: 'Main navigation' }).filter({ visible: true }).boundingBox()
     const last = await page.locator('.shelf-grid-cell').last().boundingBox()
     expect(last.y + last.height < bar.y, `the final book remains above mobile navigation at ${width}px`)
