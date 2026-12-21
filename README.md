@@ -155,7 +155,7 @@ docker compose -f compose.yaml -f compose.image.yaml pull bokhylle
 docker compose -f compose.yaml -f compose.image.yaml up -d --no-build bokhylle
 ```
 
-Open [localhost:8080](http://localhost:8080) on the host and sign in as the administrator. Put an EPUB, PDF or CBZ in `data/library`. Choose **Scan library** during setup or in **Settings → Library**, then open the book. For the published v0.5.2 image, use **Settings → Library**. This branch includes the first-book walkthrough.
+Open [localhost:8080](http://localhost:8080) on the host and sign in as the administrator. Put an EPUB, PDF or CBZ in `data/library`. Choose **Scan library** during setup or in **Settings → Library**, then open the book. On v0.5.2, use **Settings → Library**. Version 0.6.0 adds the first-book walkthrough.
 
 The Compose defaults are intended for a trusted local network. For access outside your LAN, use an HTTPS reverse proxy and set `BOKHYLLE_SECURE_COOKIES=true`. See [Getting started](docs/getting-started.md) for volume permissions, integrations, and network setup, and [Operations](docs/operations.md) for backups, restores, and updates. Administrators can use **Settings → Server** to check build and storage health, configure database backups, see available releases, and copy diagnostics. The [documentation index](docs/README.md) links the other guides.
 

@@ -196,7 +196,7 @@ arguments report unavailable commit metadata. `SOURCE_DATE_EPOCH` can supply a
 reproducible build timestamp for Rust builds; the Dockerfile accepts an explicit
 Unix timestamp as `BOKHYLLE_BUILD_TIME`.
 
-### Updating from 0.5.1 to this source build
+### Updating to 0.6.0
 
 [Make a full backup](#make-a-full-portable-backup) before starting the new server.
 It applies migrations 0013–0015 automatically. Keep the library and downloads

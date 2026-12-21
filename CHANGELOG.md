@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 — 2026-12-21
 
 - Guide new administrators from an empty library to the first page of a local book. Show scan progress, folder guidance and a direct Read action. Put the current book and its latest saved place first on Home.
 - Keep reading during temporary save failures, retry the newest page on navigation and offer a choice when two readers disagree. Make Display, restart and completion reachable on small screens and fit comics to the available space.
